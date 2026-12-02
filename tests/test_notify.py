@@ -169,6 +169,7 @@ def test_notify_success_posts_body_with_audio_and_script_metadata(
         )
 
     assert spy.call_count == 1
+    assert spy.call_args.kwargs == {"disable_notification": True}  # healthy ping is info, not warning
     body = spy.call_args[0][0]
     assert "AM edition" in body
     assert "2026-05-14" in body
@@ -191,6 +192,7 @@ def _short_script_body(monkeypatch, tmp_episodes_dir, tmp_scripts_dir, n_words, 
     )
     with patch.object(notifier, "send_raw", return_value="telegram:-100") as spy:
         notify_success(notifier, _FakeArgs(), config, audio_path=None)
+    _short_script_body.kwargs = spy.call_args.kwargs
     return spy.call_args[0][0]
 
 
@@ -205,6 +207,7 @@ def test_notify_success_flags_script_below_floor(
     assert "SHORT" in body
     assert "40 words" in body and "500-word floor" in body
     assert body.startswith("⚠️") and "✅" not in body
+    assert _short_script_body.kwargs == {}  # a short script keeps its push
 
 
 def test_notify_success_script_at_floor_keeps_check_mark(

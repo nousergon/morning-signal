@@ -197,7 +197,9 @@ def notify_success(
         parts.append(f"Feed: {feed_url}")
 
     body = "\n".join(parts)
-    target = notifier.send_raw(body)
+    # A healthy ping is routine: send it without a push so it is recorded as info,
+    # not warning. A short script keeps its push (alpha-engine-config-I14071).
+    target = notifier.send_raw(body) if short else notifier.send_raw(body, disable_notification=True)
     if target:
         log.info(f"notify: success → {target}")
     else:
