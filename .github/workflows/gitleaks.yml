@@ -25,5 +25,5 @@ permissions:
 
 jobs:
   gitleaks:
-    uses: nousergon/nousergon-lib/.github/workflows/gitleaks-scan.yml@dee83b63670ec30ebead656064841378298e4a0c
+    uses: nousergon/nousergon-lib/.github/workflows/gitleaks-scan.yml@242fc621cb28b1f310ea67ae8c3db78f1b6479a8
     secrets: inherit
