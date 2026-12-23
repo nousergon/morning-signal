@@ -6,12 +6,14 @@ import argparse
 import json
 import logging
 import os
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
 from morning_signal import aws as _aws
 from morning_signal import config as _config
 from morning_signal.claude import generate_script
+from morning_signal.feed import shown_episodes
 from morning_signal.notify import make_doctor, notify_success
 from morning_signal.schedule_override import load_schedule_override, record_applied
 from morning_signal.publish import publish_to_s3
@@ -27,8 +29,9 @@ def _episode_stem(date_str: str, edition: str) -> str:
 
 
 def save_script(script: str, date_str: str, edition: str) -> Path:
+    """Keep the paid script beside the episode's own one, which only :func:`_store_episode` replaces."""
     _config.SCRIPTS_DIR.mkdir(parents=True, exist_ok=True)
-    path = _config.SCRIPTS_DIR / f"{_episode_stem(date_str, edition)}.md"
+    path = _staged(_config.SCRIPTS_DIR / f"{_episode_stem(date_str, edition)}.md")
     path.write_text(script)
     log.info(f"Script: {path.name}")
     return path
@@ -64,13 +67,14 @@ def _write_meta(path: Path, meta: dict) -> None:
 
 def save_metadata(
     date_str: str, edition: str, script_path: Path, audio_path: Path | None,
-    title: str | None = None,
+    title: str | None = None, staged: bool = False,
 ) -> None:
     """Record a GENERATED episode. Publication is recorded separately.
 
     ``published_at`` starts as None and is set only by :func:`mark_published`
     after the subscribed feed is verified to carry the episode
     (alpha-engine-config-I12901). Local audio is not delivery.
+    ``staged``: both files still wait beside their final names.
     """
     meta = {
         "date": date_str,
@@ -80,8 +84,52 @@ def save_metadata(
         "audio_file": str(audio_path) if audio_path else None,
         "title": title,
         "published_at": None,
+        **({"staged": True} if staged else {}),
     }
     _write_meta(_meta_path(date_str, edition), meta)
+
+
+def _store_episode(date_str: str, edition: str, audio: Path | None, title: str | None) -> Path | None:
+    """Put the script of :func:`save_script` and its finished audio in place together; return the audio's path.
+
+    The metadata file is the one commit: it is replaced in a single step, once both new files are
+    complete beside the old ones. A crash before it leaves the old episode as it was; after it, the
+    next run finishes the moves (:func:`_finish_storing`). No reader sees old and new mixed.
+    """
+    stem = _episode_stem(date_str, edition)
+    stored_script, stored_audio = _config.SCRIPTS_DIR / f"{stem}.md", None
+    if audio:
+        stored_audio = _config.EPISODES_DIR / f"{stem}.mp3"
+        os.replace(audio, _staged(stored_audio))
+    save_metadata(date_str, edition, stored_script, stored_audio, title=title, staged=True)
+    _finish_storing()
+    return stored_audio
+
+
+def _staged(path: Path) -> Path:
+    return path.with_name(f"{path.name}.new")
+
+
+def _finish_storing() -> None:
+    """Move the files of every committed episode into place. Safe to repeat; each run starts with it."""
+    for path in _config.EPISODES_DIR.glob("*.json"):
+        meta = _read_meta(*path.stem.rsplit("-", 1)) if "-" in path.stem else None
+        if not meta or not meta.pop("staged", False):
+            continue
+        for folder, key in ((_config.EPISODES_DIR, "audio_file"), (_config.SCRIPTS_DIR, "script_file")):
+            if meta[key]:
+                stored = folder / Path(meta[key]).name
+                if _staged(stored).exists():
+                    os.replace(_staged(stored), stored)
+        _write_meta(path, meta)
+
+
+def _waiting_episodes(config: dict, date_str: str, edition: str) -> list[tuple[str, str]]:
+    """Every episode that is made but not published: this run's first, then the others in the feed."""
+    others = [tuple(path.stem.rsplit("-", 1)) for path in shown_episodes(config, _config.EPISODES_DIR)[0]
+              if "-" in path.stem]
+    own = (date_str, edition)
+    return [e for e in [own, *(o for o in others if o != own)] if _episode_state(*e) == "generated"]
 
 
 def _read_meta(date_str: str, edition: str) -> dict | None:
@@ -93,6 +141,11 @@ def _read_meta(date_str: str, edition: str) -> dict | None:
     except (json.JSONDecodeError, OSError):
         return None
     return meta if isinstance(meta, dict) else None
+
+
+def _local_audio(meta: dict) -> Path:
+    """The episode's audio in the current folder. The recorded path is where it was made."""
+    return _config.EPISODES_DIR / Path(meta["audio_file"]).name
 
 
 def _episode_state(date_str: str, edition: str) -> str:
@@ -108,7 +161,7 @@ def _episode_state(date_str: str, edition: str) -> str:
         return "absent"
     if "published_at" not in meta or meta.get("published_at"):
         return "published"
-    return "generated" if Path(meta["audio_file"]).is_file() else "absent"
+    return "generated" if _local_audio(meta).is_file() else "absent"
 
 
 def _existing_episode(date_str: str, edition: str) -> bool:
@@ -129,6 +182,14 @@ def mark_published(date_str: str, edition: str, enclosure_url: str) -> None:
 def verify_publication(config: dict, date_str: str, edition: str) -> str:
     """Raise unless the published feed carries this episode; return the enclosure URL."""
     return check_feed_delivers(config, date_str, edition)
+
+
+def _is_day_off(config: dict, date_str: str, edition: str) -> bool:
+    """Whether no episode is expected: a skip date, a scheduled skip, or an evening without trading."""
+    if date_str in _config.parse_skip_dates(config) or (edition == "pm" and is_non_trading_day(date_str)):
+        return True
+    entry = load_schedule_override(config, date_str, edition, alert_on_failure=False)
+    return bool(entry and entry["mode"] == "skip")
 
 
 def _default_edition() -> str:
@@ -260,6 +321,8 @@ def _dry_run_report(config: dict, args) -> None:
     _tts_engine = _tts.get('engine', 'polly')
     _tts_voice = _tts.get('google_voice') if _tts_engine == 'google' else f"{_tts.get('polly_voice')}/{_tts.get('polly_engine')}"
     log.info(f"  TTS:               {_tts_engine} · {_tts_voice} · {_tts.get('speed')}x")
+    import imageio_ffmpeg
+    log.info(f"  ffmpeg:            {imageio_ffmpeg.get_ffmpeg_version()} at {imageio_ffmpeg.get_ffmpeg_exe()}")  # raises when none runs
     log.info(f"  Notifications:     {'enabled → ' + str(config.get('notifications', {}).get('recipients', [])) if config.get('notifications', {}).get('enabled') else 'disabled'}")
     # AWS reach check (no boto3 call — just the credential resolution)
     try:
@@ -269,8 +332,12 @@ def _dry_run_report(config: dict, args) -> None:
     except Exception as e:
         log.info(f"  AWS creds:         error checking: {e}")
     log.info(f"  Output dir:        {_config.EPISODES_DIR}")
-    log.info(f"  Prompt:            {_config.PROMPT_FILE} ({_config.PROMPT_FILE.stat().st_size if _config.PROMPT_FILE.exists() else 0} bytes)")
-    log.info(f"  Weekend prompt:    {_config.PROMPT_WEEKEND_FILE} ({_config.PROMPT_WEEKEND_FILE.stat().st_size if _config.PROMPT_WEEKEND_FILE.exists() else 0} bytes)")
+    if os.environ.get(_config.CONFIG_ENV_VAR):
+        log.info(f"  Prompts:           {_config.CONFIG_FILE} (weekday {len(load_prompt())} chars, "
+                 f"weekend {len(load_prompt(weekend=True))} chars)")
+    else:
+        log.info(f"  Prompt:            {_config.PROMPT_FILE} ({_config.PROMPT_FILE.stat().st_size if _config.PROMPT_FILE.exists() else 0} bytes)")
+        log.info(f"  Weekend prompt:    {_config.PROMPT_WEEKEND_FILE} ({_config.PROMPT_WEEKEND_FILE.stat().st_size if _config.PROMPT_WEEKEND_FILE.exists() else 0} bytes)")
     nontd = is_non_trading_day(args.date)
     log.info(f"  Trading day check: {args.date} → {'NON-TRADING (weekend/holiday)' if nontd else 'trading day'}")
     if nontd and args.edition == "pm":
@@ -289,9 +356,10 @@ def main():
     parser.add_argument("--no-publish", action="store_true",
                         help="Generate locally, skip S3")
     parser.add_argument("--publish-only", action="store_true",
-                        help="Rebuild feed and re-publish existing episodes")
+                        help="Rebuild feed and re-publish existing episodes. Fails if the feed then lacks this edition")
     parser.add_argument("--force", action="store_true",
-                        help="Force regenerate + re-upload even if episode already exists")
+                        help="Force regenerate + re-upload even if episode already exists. With --publish-only: "
+                             "publish even if something in the live feed is lost by it")
     parser.add_argument("--dry-run", action="store_true",
                         help="Validate setup (config, prompt, env, AWS creds) without making any API calls")
     args = parser.parse_args()
@@ -312,6 +380,7 @@ def main():
 
     _config.EPISODES_DIR.mkdir(parents=True, exist_ok=True)
     _config.SCRIPTS_DIR.mkdir(parents=True, exist_ok=True)
+    _finish_storing()  # what a run that was interrupted has left
 
     # Reconciliation check: `skip_dates:` and the console schedule manifest
     # (schedule.enabled) are two independent skip mechanisms, and the former
@@ -402,6 +471,8 @@ def main():
     state = "absent" if (args.publish_only or args.force) else _episode_state(args.date, args.edition)
     if state == "published":
         log.info(f"Episode {args.date}-{args.edition} already exists; skipping (use --force to regenerate).")
+        if not (args.script_only or args.no_publish):
+            verify_publication(config, args.date, args.edition)  # the feed may have lost it since
         return
     resume = state == "generated"
     if resume and (args.script_only or args.no_publish):
@@ -413,10 +484,8 @@ def main():
         return
 
     audio_path = None
-    fresh_uploads: set[str] = set()
     if resume:
-        audio_path = Path(_read_meta(args.date, args.edition)["audio_file"])
-        fresh_uploads.add(audio_path.name)
+        audio_path = _local_audio(_read_meta(args.date, args.edition))
         log.info(
             f"Episode {args.date}-{args.edition} was generated but its delivery "
             f"was never verified; resuming publication from {audio_path.name} "
@@ -444,30 +513,41 @@ def main():
                     schedule_entry=schedule_entry,
                 )
                 script_path = save_script(script, args.date, args.edition)
+                title = _derive_title(schedule_entry)
 
                 if not args.script_only:
                     _engine = config.get("tts", {}).get("engine", "polly")
                     progress.update(phase, description=f"[bold blue]Synthesizing audio ({_engine})")
-                    audio_path = _config.EPISODES_DIR / f"{_episode_stem(args.date, args.edition)}.mp3"
-                    synthesize(script, audio_path, config)
-                    fresh_uploads.add(audio_path.name)
-
-                save_metadata(
-                    args.date, args.edition, script_path, audio_path,
-                    title=_derive_title(schedule_entry),
-                )
+                    _config.EPISODES_DIR.mkdir(parents=True, exist_ok=True)
+                    with tempfile.TemporaryDirectory(dir=_config.EPISODES_DIR, prefix=".making-") as making:
+                        audio = Path(making) / f"{_episode_stem(args.date, args.edition)}.mp3"
+                        synthesize(script, audio, config)
+                        audio_path = _store_episode(args.date, args.edition, audio, title)
+                elif _episode_state(args.date, args.edition) == "absent":
+                    _store_episode(args.date, args.edition, None, title)
+                else:
+                    log.info(f"The episode keeps its own script; the new one is {script_path}.")
 
             if not args.script_only and not args.no_publish:
                 progress.update(phase, description="[bold blue]Publishing to S3")
-                publish_to_s3(config, fresh_uploads=fresh_uploads)
+                # All that wait, not only this run's: a remake whose publish failed
+                # may be shorter than its live version, and must not stop later days.
+                own = (args.date, args.edition)
+                waiting = _waiting_episodes(config, *own)
+                publish_to_s3(
+                    config, fresh_uploads={f"{_episode_stem(*e)}.mp3" for e in waiting},
+                    allow_loss=args.publish_only and args.force,
+                )
                 # The checkpoint follows VERIFIED delivery: the feed carries
                 # this episode and its enclosure is present and non-empty.
                 # Any failure above or here leaves the episode `generated`,
-                # so the next ordinary run resumes publication.
-                if _episode_state(args.date, args.edition) == "generated":
-                    progress.update(phase, description="[bold blue]Verifying feed delivery")
-                    enclosure = verify_publication(config, args.date, args.edition)
-                    mark_published(args.date, args.edition, enclosure)
+                # so the next ordinary run resumes publication. --publish-only
+                # makes the same promise for an episode it did not make.
+                progress.update(phase, description="[bold blue]Verifying feed delivery")
+                for episode in waiting:
+                    mark_published(*episode, verify_publication(config, *episode))
+                if args.publish_only and own not in waiting and not _is_day_off(config, *own):
+                    verify_publication(config, *own)
 
             progress.update(phase, description="[bold green]Done", completed=1)
 

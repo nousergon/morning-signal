@@ -13,7 +13,7 @@ Auto-generated daily briefing podcast. A scheduler fires once daily at 5 AM Paci
 
 To run your own briefing today you need:
 
-- **Python 3.9+** and **[ffmpeg](https://ffmpeg.org/)** (audio concat + speed adjust).
+- **Python 3.9+**. [ffmpeg](https://ffmpeg.org/), for the playback speed, comes with it: the [imageio-ffmpeg](https://github.com/imageio/imageio-ffmpeg) package carries the program (about 170 MB installed). Set `IMAGEIO_FFMPEG_EXE` to use your own.
 - **An Anthropic API key** — Claude writes the script. *Always required.*
 - **A text-to-speech backend** — one of: an **AWS account** (Amazon Polly, the default) **or** a **Google Cloud account** (Chirp3 HD via `pip install '.[google]'`).
 - **A place to publish** the MP3 + RSS feed — currently an **AWS S3** bucket (or anything that serves the same `feed.xml` + `episodes/` over HTTP).
@@ -115,15 +115,16 @@ Your feed URL is `<base_url>/feed.xml`.
 
 The local CLI is fine for testing, but a laptop that sleeps at 5 AM won't run the cron. For dependable daily delivery, deploy on a long-lived host with `systemd`.
 
-The pipeline supports two environment-variable knobs that turn on production behavior:
+The pipeline supports three environment-variable knobs that turn on production behavior:
 
 - `MORNING_SIGNAL_RUNNER_ROLE_ARN=<role-arn>` — at startup, call `sts:AssumeRole` and use that role's credentials for all subsequent boto3 clients. Lets you keep secrets/perms scoped to a dedicated runtime identity instead of the host's instance profile.
 - `MORNING_SIGNAL_USE_SSM=1` — bootstrap config + secrets from SSM and prompts from S3:
   - **From SSM Parameter Store** (small, structured, secret): `/morning-signal/config-yaml`, `/morning-signal/anthropic-api-key` (SecureString), and — when set — `/morning-signal/flow-doctor-telegram-bot-token`, `/morning-signal/flow-doctor-telegram-chat-id`, and `/morning-signal/gcp-tts-key` (the Google Chirp3 HD service-account JSON, materialized to a `0600` file and pointed at by `GOOGLE_APPLICATION_CREDENTIALS`). The Telegram + GCP params are optional — absent params are skipped.
   - **From S3** (content whose size can exceed the SSM cap): `prompt.md` and `prompt_weekend.md`, fetched from `s3://{s3_bucket}/{prompts_s3_prefix}<file>` (the bucket comes from `config-yaml`; `prompts_s3_prefix` defaults to `prompts/`). The weekday prompt is required (boot fails loud if missing); the weekend prompt is optional (falls back to the weekday prompt). Prompts live in S3 rather than SSM because SSM Advanced-tier parameters cap at 8,192 chars and a customized prompt can exceed that.
   - Override the SSM region with `MORNING_SIGNAL_SSM_REGION` (default `us-east-1`).
+- `MORNING_SIGNAL_CONFIG=<file>` — read settings and prompts from this one YAML file: what `config.yaml` holds, plus `prompts: {weekday: ..., weekend: ...}`, but without `claude_model`, `min_web_searches`, `prompts_s3_prefix` and the two Telegram keys (`notifications.telegram_bot_token` and `telegram_chat_id`). The file must have `s3_bucket`, `base_url`, `podcast`, `tts`, `llm` and both prompts, and a key it doesn't know, or one of those five, is refused. The Telegram token and chat are secrets, so they come from the environment or SSM. For a host whose deployer installs the file with each release, so both are reviewed and rolled back with it. Combined with `MORNING_SIGNAL_USE_SSM=1`, only the secrets come from SSM. Check a file with `generate --dry-run`.
 
-If neither is set, the script behaves as the local CLI — reads config + all prompts from disk, uses the default boto3 credential chain.
+If none is set, the script behaves as the local CLI — reads config + all prompts from disk, uses the default boto3 credential chain.
 
 A representative systemd unit:
 
@@ -187,7 +188,8 @@ python generate_episode.py --script-only
 # Generate locally, skip S3
 python generate_episode.py --no-publish
 
-# Rebuild feed only (no Claude / TTS call), republish to S3
+# Rebuild feed only (no Claude / TTS call), republish to S3. Fails if the feed then lacks today's episode
+# of this edition; in the afternoon that is pm, so add --edition am if you only air a morning one
 python generate_episode.py --publish-only
 ```
 
@@ -209,16 +211,6 @@ Edit freely:
 - Tune the word-count cap (weekday targets ~2,000 words ≈ 9 min audio
   at 1.5× playback; weekend ~3,000 words ≈ 13 min)
 - Adjust the news-window instruction if you want one or two editions
-
-**For the cipher813 deployment specifically**, both prompt files are
-canonical-sourced from the private `alpha-engine-config` repo at
-`apps/morning-signal/prompts/` (with git history, PR review, and a
-`sync.sh` that pushes edits to SSM + the local dev cache in one step).
-The local `prompt*.md` files in this repo are gitignored proprietary IP
-and treated as a derived cache of the canonical source. Fresh public-repo
-clones get the example prompts via `morning-signal init` and edit them
-directly; there's no requirement to use a separate canonical-source repo
-unless you want PR-reviewed prompt changes.
 
 ### `config.yaml` — Infrastructure + metadata
 
@@ -266,8 +258,8 @@ search ceiling (`web_search_max_uses`) — not the TTS engine. Run `analyze_sear
 `episodes/*.searches.jsonl` telemetry to find frequently-repeated queries worth
 replacing with curated sources. Add an always-on EC2 t3.micro (~$8/month) if you
 don't already have a host; serverless options (Lambda + EventBridge, Fly
-scheduled Machine) come in cheaper but require a container image because ffmpeg
-is needed for the speed adjustment.
+scheduled Machine) come in cheaper but require a container image: with ffmpeg the
+install is too large for a zip package.
 
 ## Tests
 
@@ -300,6 +292,7 @@ Contributions are welcome — see [`CONTRIBUTING.md`](CONTRIBUTING.md) for dev s
 ```bash
 python generate_episode.py --publish-only
 ```
+Every publish first compares the new feed with the live one. It uploads nothing and exits 1 if an episode, or any field of one, is missing or smaller than before, for example because `episodes/` is incomplete. If you meant it, add `--force` once. A higher `tts.speed` needs that too, because it shortens every duration. The credentials need `s3:ListBucket` on the bucket: without it S3 answers "denied" instead of "not there" for the first feed.
 
 **Skip a dedup**
 ```bash
@@ -334,4 +327,4 @@ Within ~2 minutes of the merge the package appears at https://pypi.org/project/m
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](LICENSE). The ffmpeg program inside the imageio-ffmpeg wheel is under the GPL. pip fetches it from PyPI, and Morning Signal runs it as a separate program; it is not part of this package.

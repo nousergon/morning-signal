@@ -131,9 +131,9 @@ def test_default_date_am_unaffected(fresh_ge_module):
         assert fresh_ge_module._default_date() == "2026-05-13"
 
 
-def test_save_script_writes_to_edition_path(fresh_ge_module, tmp_scripts_dir):
+def test_save_script_leaves_the_episodes_own_script_alone(fresh_ge_module, tmp_scripts_dir):
     path = fresh_ge_module.save_script("hello", "2026-05-14", "am")
-    assert path == tmp_scripts_dir / "2026-05-14-am.md"
+    assert path == tmp_scripts_dir / "2026-05-14-am.md.new"
     assert path.read_text() == "hello"
 
 
