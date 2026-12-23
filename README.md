@@ -13,7 +13,7 @@ Auto-generated daily briefing podcast. A scheduler fires once daily at 5 AM Paci
 
 To run your own briefing today you need:
 
-- **Python 3.9+** and **[ffmpeg](https://ffmpeg.org/)** (audio concat + speed adjust).
+- **Python 3.9+**. [ffmpeg](https://ffmpeg.org/), for the playback speed, comes with it: the [imageio-ffmpeg](https://github.com/imageio/imageio-ffmpeg) package carries the program (about 170 MB installed). Set `IMAGEIO_FFMPEG_EXE` to use your own.
 - **An Anthropic API key** — Claude writes the script. *Always required.*
 - **A text-to-speech backend** — one of: an **AWS account** (Amazon Polly, the default) **or** a **Google Cloud account** (Chirp3 HD via `pip install '.[google]'`).
 - **A place to publish** the MP3 + RSS feed — currently an **AWS S3** bucket (or anything that serves the same `feed.xml` + `episodes/` over HTTP).
@@ -258,8 +258,8 @@ search ceiling (`web_search_max_uses`) — not the TTS engine. Run `analyze_sear
 `episodes/*.searches.jsonl` telemetry to find frequently-repeated queries worth
 replacing with curated sources. Add an always-on EC2 t3.micro (~$8/month) if you
 don't already have a host; serverless options (Lambda + EventBridge, Fly
-scheduled Machine) come in cheaper but require a container image because ffmpeg
-is needed for the speed adjustment.
+scheduled Machine) come in cheaper but require a container image: with ffmpeg the
+install is too large for a zip package.
 
 ## Tests
 
@@ -326,4 +326,4 @@ Within ~2 minutes of the merge the package appears at https://pypi.org/project/m
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](LICENSE). The ffmpeg program inside the imageio-ffmpeg wheel is under the GPL. pip fetches it from PyPI, and Morning Signal runs it as a separate program; it is not part of this package.

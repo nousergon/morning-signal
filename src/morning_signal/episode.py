@@ -273,6 +273,8 @@ def _dry_run_report(config: dict, args) -> None:
     _tts_engine = _tts.get('engine', 'polly')
     _tts_voice = _tts.get('google_voice') if _tts_engine == 'google' else f"{_tts.get('polly_voice')}/{_tts.get('polly_engine')}"
     log.info(f"  TTS:               {_tts_engine} · {_tts_voice} · {_tts.get('speed')}x")
+    import imageio_ffmpeg
+    log.info(f"  ffmpeg:            {imageio_ffmpeg.get_ffmpeg_version()} at {imageio_ffmpeg.get_ffmpeg_exe()}")  # raises when none runs
     log.info(f"  Notifications:     {'enabled → ' + str(config.get('notifications', {}).get('recipients', [])) if config.get('notifications', {}).get('enabled') else 'disabled'}")
     # AWS reach check (no boto3 call — just the credential resolution)
     try:

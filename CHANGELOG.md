@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`MORNING_SIGNAL_CONFIG` names one YAML file that holds the settings and, under `prompts:`, the `weekday` and `weekend` prompt.** A host whose deployer installs that file with each release then keeps settings and prompts in version control. With it, `MORNING_SIGNAL_USE_SSM=1` fetches only the secrets, and `generate --dry-run` fails when a prompt is missing. Without it nothing changes.
 
+### Changed
+
+- **ffmpeg comes with the package, through `imageio-ffmpeg`, and no longer from the host.** Every host runs the program its lock names. `IMAGEIO_FFMPEG_EXE` still names another one. `generate --dry-run` runs it, and fails when it can't. The program is under the GPL and runs as a separate process. A checkout that is updated without its requirements stops at import: run `pip install -e .` with the update.
+
 ### Fixed
 
 - **Moving the data directory removed the show notes, sizes and durations of all earlier episodes from the feed.** The feed followed the absolute paths recorded when each episode was made. It now looks for the files by name in the current `episodes/` and `scripts/`. A generated but unpublished episode also resumes after such a move, instead of being made and paid for again.
