@@ -284,7 +284,7 @@ def _dry_run_report(config: dict, args) -> None:
     except Exception as e:
         log.info(f"  AWS creds:         error checking: {e}")
     log.info(f"  Output dir:        {_config.EPISODES_DIR}")
-    if os.environ.get(_config.CONFIG_ENV_VAR):  # exits 1 when either is missing
+    if os.environ.get(_config.CONFIG_ENV_VAR):
         log.info(f"  Prompts:           {_config.CONFIG_FILE} (weekday {len(load_prompt())} chars, "
                  f"weekend {len(load_prompt(weekend=True))} chars)")
     else:
@@ -421,6 +421,8 @@ def main():
     state = "absent" if (args.publish_only or args.force) else _episode_state(args.date, args.edition)
     if state == "published":
         log.info(f"Episode {args.date}-{args.edition} already exists; skipping (use --force to regenerate).")
+        if not (args.script_only or args.no_publish):
+            verify_publication(config, args.date, args.edition)  # the feed may have lost it since
         return
     resume = state == "generated"
     if resume and (args.script_only or args.no_publish):

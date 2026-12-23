@@ -539,10 +539,15 @@ def test_publish_to_s3_uploads_missing_back_catalog(
 @mock_aws
 def test_config_file_leaves_only_the_secrets_to_fetch(fresh_ge_module, aws_env, monkeypatch, tmp_path):
     """With MORNING_SIGNAL_CONFIG no config parameter and no prompt object need exist, and a missing
-    prompt stops the run instead of airing without one."""
-    settings = tmp_path / "settings.yaml"
-    settings.write_text("s3_bucket: b\nprompts:\n  weekday: |\n    monday\n  weekend: |\n    saturday\n")
-    monkeypatch.setenv("MORNING_SIGNAL_CONFIG", str(settings))
+    prompt or a misspelt setting stops the run instead of airing without one."""
+    settings = {
+        "s3_bucket": "b", "base_url": "https://b", "podcast": {"title": "t", "description": "d"}, "tts": {},
+        "llm": "x:y", "prompts": {"weekday": "monday\n", "weekend": "saturday\n"},
+        "news_context": {"enabled": True, "s3_bucket": "n"},
+    }
+    path = tmp_path / "settings.yaml"
+    path.write_text(json.dumps(settings))
+    monkeypatch.setenv("MORNING_SIGNAL_CONFIG", str(path))
     monkeypatch.setenv("MORNING_SIGNAL_USE_SSM", "1")
     monkeypatch.setenv("MORNING_SIGNAL_SSM_REGION", REGION_OTHER)
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
@@ -553,12 +558,21 @@ def test_config_file_leaves_only_the_secrets_to_fetch(fresh_ge_module, aws_env, 
     try:
         fresh_ge_module._maybe_load_from_ssm()
         assert os.environ["ANTHROPIC_API_KEY"] == "sk-fake-key"
-        assert config.load_config()["s3_bucket"] == "b"
+        assert config.load_config() == settings
         assert (config.load_prompt(), config.load_prompt(weekend=True)) == ("monday", "saturday")
 
-        settings.write_text("prompts: {weekday: monday}\n")
-        with pytest.raises(SystemExit):
-            config.load_prompt(weekend=True)
+        news = settings.pop("news_context")
+        for bad in (
+            {**settings, "prompts": {"weekday": "monday", "weekend": " "}},
+            {key: value for key, value in settings.items() if key != "llm"},
+            {**settings, "news_contxt": news},
+            {**settings, "news_context": {**news, "enable": True}},
+            {**settings, "notifications": {"enabled": True, "telegram_bot_token": "secret"}},
+        ):
+            path.write_text(json.dumps(bad))
+            with pytest.raises(ValueError) as refused:
+                config.load_config()
+            assert "secret" not in str(refused.value)
     finally:
         monkeypatch.delenv("MORNING_SIGNAL_CONFIG")
         importlib.reload(config)

@@ -5,9 +5,17 @@ from __future__ import annotations
 import json
 import xml.etree.ElementTree as ET
 
+import pytest
+
+from morning_signal import config
 from morning_signal import feed as feed_module
 
 ITUNES = "http://www.itunes.com/dtds/podcast-1.0.dtd"
+
+
+@pytest.fixture(autouse=True)
+def _scripts(monkeypatch, tmp_scripts_dir):
+    monkeypatch.setattr(config, "SCRIPTS_DIR", tmp_scripts_dir)
 
 
 def _parse(xml: str) -> ET.Element:
@@ -179,7 +187,9 @@ def test_feed_handles_s3_prefix(sample_config, tmp_episodes_dir, make_episode):
     assert "/podcast/episodes/2026-05-14-am.mp3" in enc.attrib["url"]
 
 
-def test_feed_keeps_the_back_catalogue_after_the_data_directory_moved(sample_config, tmp_path, make_episode):
+def test_feed_keeps_the_back_catalogue_after_the_data_directory_moved(
+    sample_config, tmp_path, make_episode, monkeypatch
+):
     """The paths in the metadata no longer exist: show notes, size and duration must survive."""
     make_episode("2026-05-14", "am")
     before = tmp_path / "episodes"
@@ -187,6 +197,7 @@ def test_feed_keeps_the_back_catalogue_after_the_data_directory_moved(sample_con
     moved.mkdir()
     before.rename(moved / "episodes")
     (tmp_path / "scripts").rename(moved / "scripts")
+    monkeypatch.setattr(config, "SCRIPTS_DIR", moved / "scripts")
     root = _parse(feed_module.generate_feed(sample_config, moved / "episodes", sample_config["base_url"]))
     item = root.find("channel").find("item")
     assert item.find("description").text.startswith("hello world")

@@ -591,6 +591,7 @@ def test_main_dedup_skips_when_episode_exists(
 
     monkeypatch.setattr(sys, "argv", ["generate_episode.py", "--date", "2026-05-14", "--edition", "am"])
 
+    monkeypatch.setattr(fresh_ge_module, "verify_publication", lambda *a: "the feed has it")
     # No anthropic / polly mocks needed — main() should bail before touching them
     fresh_ge_module.main()
 
@@ -752,4 +753,5 @@ def test_main_default_edition_auto_detected(
     monkeypatch.setattr(fresh_ge_module, "_default_edition", lambda: "pm")
     monkeypatch.setattr(sys, "argv", ["generate_episode.py", "--date", "2026-05-14"])
 
+    monkeypatch.setattr(fresh_ge_module, "verify_publication", lambda *a: "the feed has it")
     fresh_ge_module.main()  # dedup-bail, no AWS/Claude calls

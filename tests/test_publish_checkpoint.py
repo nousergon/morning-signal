@@ -110,6 +110,11 @@ def test_failed_delivery_resumes_on_the_next_ordinary_run_without_llm_or_tts(env
     _run(ge, monkeypatch)
     assert calls == ["llm", "tts"]
 
+    # A feed that lost the episode since then is not success.
+    boto3.client("s3", region_name=REGION).delete_object(Bucket=BUCKET, Key="feed.xml")
+    with pytest.raises(watchdog.FeedUndelivered):
+        _run(ge, monkeypatch)
+
 
 @mock_aws
 def test_no_publish_then_ordinary_run_publishes_the_existing_audio(env, monkeypatch):

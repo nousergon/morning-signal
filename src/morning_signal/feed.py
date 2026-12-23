@@ -10,6 +10,8 @@ from datetime import datetime, timezone
 from email.utils import format_datetime
 from pathlib import Path
 
+from morning_signal import config as _config
+
 
 def generate_feed(
     config: dict,
@@ -21,14 +23,12 @@ def generate_feed(
 
     Args:
         config: Parsed config.yaml
-        episodes_dir: Path to local episodes/ directory containing .json metadata;
-            the scripts are in scripts/ beside it
+        episodes_dir: Path to local episodes/ directory containing .json metadata
         base_url: Public URL where files are served
 
     Returns:
         RSS XML string
     """
-    scripts_dir = episodes_dir.parent / "scripts"
     pc = config["podcast"]
     max_eps = config.get("feed_max_episodes", 90)
     prefix = config.get("s3_prefix", "").strip("/")
@@ -100,7 +100,7 @@ def generate_feed(
         # By name: the recorded paths are where the episode was made, and its
         # directory may have moved, or be unreadable, since.
         audio_filename = Path(meta["audio_file"]).name
-        script_path = scripts_dir / Path(meta.get("script_file") or f"{mf.stem}.md").name
+        script_path = _config.SCRIPTS_DIR / Path(meta.get("script_file") or f"{mf.stem}.md").name
 
         # Read script for show notes if available
         description = f"Morning Signal briefing for {date_str}."
