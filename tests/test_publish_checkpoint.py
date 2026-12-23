@@ -60,8 +60,8 @@ def _bucket():
     return s3
 
 
-def _run(ge, monkeypatch, *flags):
-    monkeypatch.setattr(sys, "argv", ["generate_episode.py", "--date", DATE, "--edition", EDITION, *flags])
+def _run(ge, monkeypatch, *flags, date=DATE):
+    monkeypatch.setattr(sys, "argv", ["generate_episode.py", "--date", date, "--edition", EDITION, *flags])
     ge.main()
 
 
@@ -208,6 +208,60 @@ def test_lost_or_cut_file_never_reaches_the_live_feed(live, tmp_path, file, kept
     _publish.publish_to_s3(limited, fresh_uploads=today)
     make("2026-05-13", script_text=SCRIPTS["short"], audio_bytes=b"x", title="T")
     _publish.publish_to_s3(limited, fresh_uploads=today)
+
+
+@pytest.fixture
+def published_then_shorter(env, monkeypatch):
+    """An episode that is live, and a model and a voice that make a shorter one from now on."""
+    ge, _c, _calls = env
+
+    def voice(script, audio_path, config):
+        Path(audio_path).write_bytes(script.encode())
+
+    with mock_aws():
+        s3 = _bucket()
+        monkeypatch.setattr(ge, "synthesize", voice)
+        monkeypatch.setattr(ge, "generate_script", lambda *a, **kw: SCRIPTS["long"])
+        _run(ge, monkeypatch)
+        monkeypatch.setattr(ge, "generate_script", lambda *a, **kw: SCRIPTS["short"])
+        yield ge, s3, voice
+
+
+@pytest.mark.parametrize("flags", [("--force",), ("--force", "--script-only")])
+def test_unfinished_remake_never_stops_the_next_day(published_then_shorter, monkeypatch, flags):
+    ge, _s3, voice = published_then_shorter
+    files = [_config.SCRIPTS_DIR / f"{STEM}.md", *(_config.EPISODES_DIR / f"{STEM}.{e}" for e in ("mp3", "json"))]
+    before = [f.read_bytes() for f in files]
+
+    def broken_voice(script, audio_path, config):
+        Path(audio_path).write_bytes(b"cut")
+        raise RuntimeError("voice failed")
+
+    monkeypatch.setattr(ge, "synthesize", broken_voice)
+    if "--script-only" in flags:
+        _run(ge, monkeypatch, *flags)
+    else:
+        with pytest.raises(RuntimeError, match="voice failed"):
+            _run(ge, monkeypatch, *flags)
+    assert [f.read_bytes() for f in files] == before
+    assert (_config.SCRIPTS_DIR / f"{STEM}.md.new").read_text() == SCRIPTS["short"]  # paid for, so kept
+
+    monkeypatch.setattr(ge, "synthesize", voice)
+    _run(ge, monkeypatch, date="2026-05-15")
+    assert ge._existing_episode("2026-05-15", EDITION)
+
+
+def test_shorter_remake_whose_publish_failed_goes_out_with_the_next_day(published_then_shorter, monkeypatch):
+    ge, s3, _voice = published_then_shorter
+    monkeypatch.setattr(ge, "publish_to_s3", _mp3_upload_fails)
+    with pytest.raises(RuntimeError, match="PutObject"):
+        _run(ge, monkeypatch, "--force")
+    monkeypatch.setattr(ge, "publish_to_s3", _publish.publish_to_s3)
+    _run(ge, monkeypatch, date="2026-05-15")
+    remade = s3.get_object(Bucket=BUCKET, Key=f"episodes/{STEM}.mp3")["Body"].read()
+    assert remade == SCRIPTS["short"].encode()  # not the old audio behind the new show notes
+    # Published now, so a later loss of its files is refused again.
+    assert ge._existing_episode(DATE, EDITION) and ge._existing_episode("2026-05-15", EDITION)
 
 
 def test_unreadable_live_feed_is_replaced_only_on_demand(live):

@@ -14,7 +14,7 @@ from pathlib import Path
 from morning_signal import config as _config
 
 
-def _shown(config: dict, episodes_dir: Path) -> tuple[list[Path], str]:
+def shown_episodes(config: dict, episodes_dir: Path) -> tuple[list[Path], str]:
     """The metadata files the feed shows, newest first, and the oldest name its limit keeps."""
     files = sorted(episodes_dir.glob("*.json"), reverse=True)
     limit = config.get("feed_max_episodes", 90)
@@ -53,8 +53,8 @@ def feed_losses(config: dict, episodes_dir: Path, live: bytes, new: str, fresh: 
     """What readers of the ``live`` feed would lose with ``new``: each episode, and each field of one, that is
     missing or smaller. A file that is lost or cut off only ever makes something missing or smaller.
 
-    No loss: an episode the feed's own limit drops, and a smaller field of an episode in ``fresh``, which was
-    just made. A higher ``tts.speed``, or a version that writes a field shorter, does count: it changes every
+    No loss: an episode the feed's own limit drops, and a smaller field of an episode in ``fresh``, which
+    waits for its publication. A higher ``tts.speed``, or a version that writes a field shorter, does count: it changes every
     episode, so somebody confirms it once.
     """
     def items(xml) -> dict[str, dict[str, str]]:
@@ -62,7 +62,7 @@ def feed_losses(config: dict, episodes_dir: Path, live: bytes, new: str, fresh: 
         return {texts.get("guid", "an item without guid"): texts for texts in found}
 
     after, losses = items(new), []
-    oldest = _shown(config, episodes_dir)[1]
+    oldest = shown_episodes(config, episodes_dir)[1]
     for name, texts in items(live).items():
         if Path(name).stem < oldest:
             continue
@@ -147,7 +147,7 @@ def generate_feed(
 
     # ── Add episodes ────────────────────────────────────────────────────
 
-    for mf in _shown(config, episodes_dir)[0]:
+    for mf in shown_episodes(config, episodes_dir)[0]:
         try:
             meta = json.loads(mf.read_text())
         except (ValueError, OSError):  # not JSON, or not even text

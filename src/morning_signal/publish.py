@@ -46,7 +46,7 @@ def publish_to_s3(config: dict, fresh_uploads: set | None = None, allow_loss: bo
     """Upload episodes + feed.xml + artwork to S3. Before the first upload, refuse a feed in
     which something is missing or smaller than in the live one, unless ``allow_loss``.
 
-    fresh_uploads is a set of MP3 filenames that were generated in this run
+    fresh_uploads is a set of MP3 filenames that wait for their publication
     and must always be uploaded (overwriting any existing S3 object). HEAD-skip
     only applies to historical MP3s not in this set.
     """
