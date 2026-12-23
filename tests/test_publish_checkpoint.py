@@ -10,6 +10,7 @@ the episode as unhealthy.
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -261,6 +262,30 @@ def test_shorter_remake_whose_publish_failed_goes_out_with_the_next_day(publishe
     remade = s3.get_object(Bucket=BUCKET, Key=f"episodes/{STEM}.mp3")["Body"].read()
     assert remade == SCRIPTS["short"].encode()  # not the old audio behind the new show notes
     # Published now, so a later loss of its files is refused again.
+    assert ge._existing_episode(DATE, EDITION) and ge._existing_episode("2026-05-15", EDITION)
+
+
+@pytest.mark.parametrize("step", range(5))
+def test_interrupted_remake_never_mixes_old_and_new(published_then_shorter, monkeypatch, step):
+    """Whatever file move a remake is stopped at, the next day publishes the old episode or the new one, whole."""
+    ge, s3, _voice = published_then_shorter
+    replace, moves = os.replace, []
+
+    def stopped(source, target):
+        if len(moves) == step:
+            raise KeyboardInterrupt
+        moves.append(target)
+        replace(source, target)
+
+    monkeypatch.setattr("morning_signal.episode.os.replace", stopped)
+    with pytest.raises(KeyboardInterrupt):
+        _run(ge, monkeypatch, "--force", "--no-publish")
+    monkeypatch.setattr("morning_signal.episode.os.replace", replace)
+    _run(ge, monkeypatch, date="2026-05-15")
+    audio = s3.get_object(Bucket=BUCKET, Key=f"episodes/{STEM}.mp3")["Body"].read().decode()
+    script = (_config.SCRIPTS_DIR / f"{STEM}.md").read_text()
+    # Committed by the second move, the metadata's: before it the old episode stays, from it on the new one is live.
+    assert audio == script == SCRIPTS["short" if step > 1 else "long"]
     assert ge._existing_episode(DATE, EDITION) and ge._existing_episode("2026-05-15", EDITION)
 
 

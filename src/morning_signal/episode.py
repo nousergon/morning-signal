@@ -31,7 +31,7 @@ def _episode_stem(date_str: str, edition: str) -> str:
 def save_script(script: str, date_str: str, edition: str) -> Path:
     """Keep the paid script beside the episode's own one, which only :func:`_store_episode` replaces."""
     _config.SCRIPTS_DIR.mkdir(parents=True, exist_ok=True)
-    path = _config.SCRIPTS_DIR / f"{_episode_stem(date_str, edition)}.md.new"
+    path = _staged(_config.SCRIPTS_DIR / f"{_episode_stem(date_str, edition)}.md")
     path.write_text(script)
     log.info(f"Script: {path.name}")
     return path
@@ -67,13 +67,14 @@ def _write_meta(path: Path, meta: dict) -> None:
 
 def save_metadata(
     date_str: str, edition: str, script_path: Path, audio_path: Path | None,
-    title: str | None = None,
+    title: str | None = None, staged: bool = False,
 ) -> None:
     """Record a GENERATED episode. Publication is recorded separately.
 
     ``published_at`` starts as None and is set only by :func:`mark_published`
     after the subscribed feed is verified to carry the episode
     (alpha-engine-config-I12901). Local audio is not delivery.
+    ``staged``: both files still wait beside their final names.
     """
     meta = {
         "date": date_str,
@@ -83,28 +84,44 @@ def save_metadata(
         "audio_file": str(audio_path) if audio_path else None,
         "title": title,
         "published_at": None,
+        **({"staged": True} if staged else {}),
     }
     _write_meta(_meta_path(date_str, edition), meta)
 
 
-def _store_episode(date_str: str, edition: str, script: Path, audio: Path | None, title: str | None) -> Path | None:
-    """Move a finished script and its audio into place together; return the audio's path.
+def _store_episode(date_str: str, edition: str, audio: Path | None, title: str | None) -> Path | None:
+    """Put the script of :func:`save_script` and its finished audio in place together; return the audio's path.
 
-    An episode already there waits for publication from the first move on, so a crash
-    between the moves can't leave changed files that count as published.
+    The metadata file is the one commit: it is replaced in a single step, once both new files are
+    complete beside the old ones. A crash before it leaves the old episode as it was; after it, the
+    next run finishes the moves (:func:`_finish_storing`). No reader sees old and new mixed.
     """
-    old = _read_meta(date_str, edition)
-    if old:
-        _write_meta(_meta_path(date_str, edition), {**old, "published_at": None})
     stem = _episode_stem(date_str, edition)
-    stored_audio = None
+    stored_script, stored_audio = _config.SCRIPTS_DIR / f"{stem}.md", None
     if audio:
         stored_audio = _config.EPISODES_DIR / f"{stem}.mp3"
-        os.replace(audio, stored_audio)
-    stored_script = _config.SCRIPTS_DIR / f"{stem}.md"
-    os.replace(script, stored_script)
-    save_metadata(date_str, edition, stored_script, stored_audio, title=title)
+        os.replace(audio, _staged(stored_audio))
+    save_metadata(date_str, edition, stored_script, stored_audio, title=title, staged=True)
+    _finish_storing()
     return stored_audio
+
+
+def _staged(path: Path) -> Path:
+    return path.with_name(f"{path.name}.new")
+
+
+def _finish_storing() -> None:
+    """Move the files of every committed episode into place. Safe to repeat; each run starts with it."""
+    for path in _config.EPISODES_DIR.glob("*.json"):
+        meta = _read_meta(*path.stem.rsplit("-", 1)) if "-" in path.stem else None
+        if not meta or not meta.pop("staged", False):
+            continue
+        for folder, key in ((_config.EPISODES_DIR, "audio_file"), (_config.SCRIPTS_DIR, "script_file")):
+            if meta[key]:
+                stored = folder / Path(meta[key]).name
+                if _staged(stored).exists():
+                    os.replace(_staged(stored), stored)
+        _write_meta(path, meta)
 
 
 def _waiting_episodes(config: dict, date_str: str, edition: str) -> list[tuple[str, str]]:
@@ -363,6 +380,7 @@ def main():
 
     _config.EPISODES_DIR.mkdir(parents=True, exist_ok=True)
     _config.SCRIPTS_DIR.mkdir(parents=True, exist_ok=True)
+    _finish_storing()  # what a run that was interrupted has left
 
     # Reconciliation check: `skip_dates:` and the console schedule manifest
     # (schedule.enabled) are two independent skip mechanisms, and the former
@@ -504,9 +522,9 @@ def main():
                     with tempfile.TemporaryDirectory(dir=_config.EPISODES_DIR, prefix=".making-") as making:
                         audio = Path(making) / f"{_episode_stem(args.date, args.edition)}.mp3"
                         synthesize(script, audio, config)
-                        audio_path = _store_episode(args.date, args.edition, script_path, audio, title)
+                        audio_path = _store_episode(args.date, args.edition, audio, title)
                 elif _episode_state(args.date, args.edition) == "absent":
-                    _store_episode(args.date, args.edition, script_path, None, title)
+                    _store_episode(args.date, args.edition, None, title)
                 else:
                     log.info(f"The episode keeps its own script; the new one is {script_path}.")
 

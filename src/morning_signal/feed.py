@@ -14,9 +14,17 @@ from pathlib import Path
 from morning_signal import config as _config
 
 
+def _has_audio(metadata: Path) -> bool:
+    try:
+        return bool(json.loads(metadata.read_text()).get("audio_file"))
+    except (ValueError, OSError, AttributeError):
+        return True  # damaged: it keeps its place, so that its loss is seen
+
+
 def shown_episodes(config: dict, episodes_dir: Path) -> tuple[list[Path], str]:
-    """The metadata files the feed shows, newest first, and the oldest name its limit keeps."""
-    files = sorted(episodes_dir.glob("*.json"), reverse=True)
+    """The metadata files the feed shows, newest first, and the oldest name its limit keeps.
+    A script without audio is no episode, so it takes no place."""
+    files = [f for f in sorted(episodes_dir.glob("*.json"), reverse=True) if _has_audio(f)]
     limit = config.get("feed_max_episodes", 90)
     kept = files[:limit]
     return kept, kept[-1].stem if kept and len(files) > limit else ""

@@ -29,7 +29,9 @@ def _refuse_loss(s3, config: dict, feed_xml: str, fresh_uploads: set) -> None:
     except Exception as exc:  # noqa: BLE001 — a first feed has nothing to lose; the rest is a refusal
         if _is_missing(exc):
             return
-        raise FeedLoss(f"nothing published: can't read s3://{bucket}/{key}: {exc}") from exc
+        # AWS's own message names the account and the role.
+        code = getattr(exc, "response", {}).get("Error", {}).get("Code") or type(exc).__name__
+        raise FeedLoss(f"nothing published: can't read s3://{bucket}/{key} ({code})") from None
     try:
         losses = feed_losses(config, _config.EPISODES_DIR, live, feed_xml, fresh_uploads)
     except (SyntaxError, ValueError) as exc:  # ET.ParseError is a SyntaxError
