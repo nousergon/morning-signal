@@ -95,6 +95,11 @@ def _read_meta(date_str: str, edition: str) -> dict | None:
     return meta if isinstance(meta, dict) else None
 
 
+def _local_audio(meta: dict) -> Path:
+    """The episode's audio in the current folder. The recorded path is where it was made."""
+    return _config.EPISODES_DIR / Path(meta["audio_file"]).name
+
+
 def _episode_state(date_str: str, edition: str) -> str:
     """``absent`` | ``generated`` (audio on disk, delivery unverified) | ``published``.
 
@@ -108,7 +113,7 @@ def _episode_state(date_str: str, edition: str) -> str:
         return "absent"
     if "published_at" not in meta or meta.get("published_at"):
         return "published"
-    return "generated" if Path(meta["audio_file"]).is_file() else "absent"
+    return "generated" if _local_audio(meta).is_file() else "absent"
 
 
 def _existing_episode(date_str: str, edition: str) -> bool:
@@ -129,6 +134,14 @@ def mark_published(date_str: str, edition: str, enclosure_url: str) -> None:
 def verify_publication(config: dict, date_str: str, edition: str) -> str:
     """Raise unless the published feed carries this episode; return the enclosure URL."""
     return check_feed_delivers(config, date_str, edition)
+
+
+def _is_day_off(config: dict, date_str: str, edition: str) -> bool:
+    """Whether no episode is expected: a skip date, a scheduled skip, or an evening without trading."""
+    if date_str in _config.parse_skip_dates(config) or (edition == "pm" and is_non_trading_day(date_str)):
+        return True
+    entry = load_schedule_override(config, date_str, edition, alert_on_failure=False)
+    return bool(entry and entry["mode"] == "skip")
 
 
 def _default_edition() -> str:
@@ -293,7 +306,7 @@ def main():
     parser.add_argument("--no-publish", action="store_true",
                         help="Generate locally, skip S3")
     parser.add_argument("--publish-only", action="store_true",
-                        help="Rebuild feed and re-publish existing episodes")
+                        help="Rebuild feed and re-publish existing episodes. Fails if the feed then lacks this edition")
     parser.add_argument("--force", action="store_true",
                         help="Force regenerate + re-upload even if episode already exists")
     parser.add_argument("--dry-run", action="store_true",
@@ -419,7 +432,7 @@ def main():
     audio_path = None
     fresh_uploads: set[str] = set()
     if resume:
-        audio_path = Path(_read_meta(args.date, args.edition)["audio_file"])
+        audio_path = _local_audio(_read_meta(args.date, args.edition))
         fresh_uploads.add(audio_path.name)
         log.info(
             f"Episode {args.date}-{args.edition} was generated but its delivery "
@@ -467,11 +480,14 @@ def main():
                 # The checkpoint follows VERIFIED delivery: the feed carries
                 # this episode and its enclosure is present and non-empty.
                 # Any failure above or here leaves the episode `generated`,
-                # so the next ordinary run resumes publication.
-                if _episode_state(args.date, args.edition) == "generated":
+                # so the next ordinary run resumes publication. --publish-only
+                # makes the same promise for an episode it did not make.
+                pending = _episode_state(args.date, args.edition) == "generated"
+                if pending or (args.publish_only and not _is_day_off(config, args.date, args.edition)):
                     progress.update(phase, description="[bold blue]Verifying feed delivery")
                     enclosure = verify_publication(config, args.date, args.edition)
-                    mark_published(args.date, args.edition, enclosure)
+                    if pending:
+                        mark_published(args.date, args.edition, enclosure)
 
             progress.update(phase, description="[bold green]Done", completed=1)
 

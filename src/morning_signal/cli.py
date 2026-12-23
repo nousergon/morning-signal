@@ -144,7 +144,7 @@ def generate(
         False, "--no-publish", help="Generate locally, skip S3."
     ),
     publish_only: bool = typer.Option(
-        False, "--publish-only", help="Rebuild feed + re-publish existing episodes."
+        False, "--publish-only", help="Rebuild feed + re-publish existing episodes. Fails if the feed then lacks this edition."
     ),
     force: bool = typer.Option(
         False, "--force", help="Regenerate + re-upload even if the episode already exists."
@@ -205,9 +205,8 @@ def preview(
     """
     _setup_logging()
 
-    # Override PROMPT_FILE on the canonical config module so claude.load_prompt picks it up.
     from morning_signal import config as _config
-    _config.PROMPT_FILE = prompt_file
+    _config.PREVIEW_PROMPT_FILE = prompt_file
 
     argv = ["morning-signal", "--script-only"]
     if date:

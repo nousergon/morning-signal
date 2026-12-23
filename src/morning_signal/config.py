@@ -23,6 +23,8 @@ log = logging.getLogger("morning-signal")
 BASE_DIR = Path.cwd()
 PROMPT_FILE = BASE_DIR / "prompt.md"
 PROMPT_WEEKEND_FILE = BASE_DIR / "prompt_weekend.md"
+#: The file given to ``preview``. It wins over every other source, for both editions.
+PREVIEW_PROMPT_FILE: Path | None = None
 #: Set to one YAML file that holds the settings and, under ``prompts:``, the ``weekday`` and
 #: ``weekend`` prompt. For a host whose deployer installs that file with each release.
 CONFIG_ENV_VAR = "MORNING_SIGNAL_CONFIG"
@@ -112,16 +114,16 @@ def load_prompt(weekend: bool = False) -> str:
     editions use ``prompt_weekend.md``. Both are fully user-customizable
     — self-hosting operators edit them directly (see the ``data/prompt-*``
     starters for ready-made variants). With ``MORNING_SIGNAL_CONFIG`` set,
-    both come from that file instead.
+    both come from that file instead. ``preview`` wins over both.
     """
-    if os.environ.get(CONFIG_ENV_VAR):
+    if PREVIEW_PROMPT_FILE is None and os.environ.get(CONFIG_ENV_VAR):
         edition = "weekend" if weekend else "weekday"
         prompt = (load_config().get("prompts") or {}).get(edition)
         if not isinstance(prompt, str) or not prompt.strip():
             log.error(f"{CONFIG_FILE} has no prompts.{edition}")
             sys.exit(1)
         return prompt.strip()
-    path = PROMPT_WEEKEND_FILE if weekend else PROMPT_FILE
+    path = PREVIEW_PROMPT_FILE or (PROMPT_WEEKEND_FILE if weekend else PROMPT_FILE)
     if not path.exists():
         log.error(f"Prompt not found: {path}")
         sys.exit(1)

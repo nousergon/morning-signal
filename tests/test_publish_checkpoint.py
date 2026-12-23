@@ -141,6 +141,29 @@ def test_publish_only_verifies_and_checkpoints_a_pending_episode(env, monkeypatc
     assert calls == ["llm", "tts"] and _meta(ge)["published_at"]
 
 
+@mock_aws
+def test_publish_only_fails_when_the_feed_lacks_the_episode_unless_it_is_a_day_off(env, monkeypatch):
+    ge, config, _calls = env
+    _bucket()
+    with pytest.raises(watchdog.FeedUndelivered):
+        _run(ge, monkeypatch, "--publish-only")
+    _config.CONFIG_FILE.write_text(json.dumps({**config, "skip_dates": [DATE]}))
+    _run(ge, monkeypatch, "--publish-only")
+
+
+@mock_aws
+def test_pending_episode_resumes_after_the_data_directory_moved(env, monkeypatch, tmp_path):
+    ge, _c, calls = env
+    _bucket()
+    _run(ge, monkeypatch, "--no-publish")
+    moved = tmp_path / "moved"
+    moved.mkdir()
+    for name in ("EPISODES_DIR", "SCRIPTS_DIR"):
+        monkeypatch.setattr(_config, name, getattr(_config, name).rename(moved / getattr(_config, name).name))
+    _run(ge, monkeypatch)
+    assert calls == ["llm", "tts"] and _meta(ge)["published_at"]
+
+
 def test_legacy_metadata_without_the_field_counts_as_published(fresh_ge_module, make_episode):
     make_episode(DATE, EDITION)
     assert fresh_ge_module._episode_state(DATE, EDITION) == "published"

@@ -188,7 +188,8 @@ python generate_episode.py --script-only
 # Generate locally, skip S3
 python generate_episode.py --no-publish
 
-# Rebuild feed only (no Claude / TTS call), republish to S3
+# Rebuild feed only (no Claude / TTS call), republish to S3. Fails if the feed then lacks today's episode
+# of this edition; in the afternoon that is pm, so add --edition am if you only air a morning one
 python generate_episode.py --publish-only
 ```
 
