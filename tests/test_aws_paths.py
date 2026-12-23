@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
+import sys
 from pathlib import Path
 
 import boto3
@@ -532,3 +534,31 @@ def test_publish_to_s3_uploads_missing_back_catalog(
 # preflight) is covered in flow-doctor's own test suite. The morning-
 # signal layer's responsibility is the body-construction + main-loop
 # wiring, covered by tests/test_notify.py + tests/test_orchestration.py.
+
+
+@mock_aws
+def test_config_file_leaves_only_the_secrets_to_fetch(fresh_ge_module, aws_env, monkeypatch, tmp_path):
+    """With MORNING_SIGNAL_CONFIG no config parameter and no prompt object need exist, and a missing
+    prompt stops the run instead of airing without one."""
+    settings = tmp_path / "settings.yaml"
+    settings.write_text("s3_bucket: b\nprompts:\n  weekday: |\n    monday\n  weekend: |\n    saturday\n")
+    monkeypatch.setenv("MORNING_SIGNAL_CONFIG", str(settings))
+    monkeypatch.setenv("MORNING_SIGNAL_USE_SSM", "1")
+    monkeypatch.setenv("MORNING_SIGNAL_SSM_REGION", REGION_OTHER)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    boto3.client("ssm", region_name=REGION_OTHER).put_parameter(
+        Name="/morning-signal/anthropic-api-key", Value="sk-fake-key", Type="SecureString",
+    )
+    config = importlib.reload(sys.modules["morning_signal.config"])
+    try:
+        fresh_ge_module._maybe_load_from_ssm()
+        assert os.environ["ANTHROPIC_API_KEY"] == "sk-fake-key"
+        assert config.load_config()["s3_bucket"] == "b"
+        assert (config.load_prompt(), config.load_prompt(weekend=True)) == ("monday", "saturday")
+
+        settings.write_text("prompts: {weekday: monday}\n")
+        with pytest.raises(SystemExit):
+            config.load_prompt(weekend=True)
+    finally:
+        monkeypatch.delenv("MORNING_SIGNAL_CONFIG")
+        importlib.reload(config)

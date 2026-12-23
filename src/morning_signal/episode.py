@@ -269,8 +269,12 @@ def _dry_run_report(config: dict, args) -> None:
     except Exception as e:
         log.info(f"  AWS creds:         error checking: {e}")
     log.info(f"  Output dir:        {_config.EPISODES_DIR}")
-    log.info(f"  Prompt:            {_config.PROMPT_FILE} ({_config.PROMPT_FILE.stat().st_size if _config.PROMPT_FILE.exists() else 0} bytes)")
-    log.info(f"  Weekend prompt:    {_config.PROMPT_WEEKEND_FILE} ({_config.PROMPT_WEEKEND_FILE.stat().st_size if _config.PROMPT_WEEKEND_FILE.exists() else 0} bytes)")
+    if os.environ.get(_config.CONFIG_ENV_VAR):  # exits 1 when either is missing
+        log.info(f"  Prompts:           {_config.CONFIG_FILE} (weekday {len(load_prompt())} chars, "
+                 f"weekend {len(load_prompt(weekend=True))} chars)")
+    else:
+        log.info(f"  Prompt:            {_config.PROMPT_FILE} ({_config.PROMPT_FILE.stat().st_size if _config.PROMPT_FILE.exists() else 0} bytes)")
+        log.info(f"  Weekend prompt:    {_config.PROMPT_WEEKEND_FILE} ({_config.PROMPT_WEEKEND_FILE.stat().st_size if _config.PROMPT_WEEKEND_FILE.exists() else 0} bytes)")
     nontd = is_non_trading_day(args.date)
     log.info(f"  Trading day check: {args.date} → {'NON-TRADING (weekend/holiday)' if nontd else 'trading day'}")
     if nontd and args.edition == "pm":

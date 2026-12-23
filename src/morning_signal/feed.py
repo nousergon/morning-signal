@@ -21,12 +21,14 @@ def generate_feed(
 
     Args:
         config: Parsed config.yaml
-        episodes_dir: Path to local episodes/ directory containing .json metadata
+        episodes_dir: Path to local episodes/ directory containing .json metadata;
+            the scripts are in scripts/ beside it
         base_url: Public URL where files are served
 
     Returns:
         RSS XML string
     """
+    scripts_dir = episodes_dir.parent / "scripts"
     pc = config["podcast"]
     max_eps = config.get("feed_max_episodes", 90)
     prefix = config.get("s3_prefix", "").strip("/")
@@ -95,8 +97,10 @@ def generate_feed(
             continue
 
         date_str = meta["date"]
+        # By name: the recorded paths are where the episode was made, and its
+        # directory may have moved, or be unreadable, since.
         audio_filename = Path(meta["audio_file"]).name
-        script_path = Path(meta.get("script_file", ""))
+        script_path = scripts_dir / Path(meta.get("script_file") or f"{mf.stem}.md").name
 
         # Read script for show notes if available
         description = f"Morning Signal briefing for {date_str}."
@@ -115,7 +119,7 @@ def generate_feed(
             )
 
         # File size (try local, fallback to 0)
-        audio_local = Path(meta["audio_file"])
+        audio_local = episodes_dir / audio_filename
         file_size = audio_local.stat().st_size if audio_local.exists() else 0
 
         # Duration estimate: ~150 words/min spoken, divided by the TTS speed

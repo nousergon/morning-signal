@@ -115,15 +115,16 @@ Your feed URL is `<base_url>/feed.xml`.
 
 The local CLI is fine for testing, but a laptop that sleeps at 5 AM won't run the cron. For dependable daily delivery, deploy on a long-lived host with `systemd`.
 
-The pipeline supports two environment-variable knobs that turn on production behavior:
+The pipeline supports three environment-variable knobs that turn on production behavior:
 
 - `MORNING_SIGNAL_RUNNER_ROLE_ARN=<role-arn>` — at startup, call `sts:AssumeRole` and use that role's credentials for all subsequent boto3 clients. Lets you keep secrets/perms scoped to a dedicated runtime identity instead of the host's instance profile.
 - `MORNING_SIGNAL_USE_SSM=1` — bootstrap config + secrets from SSM and prompts from S3:
   - **From SSM Parameter Store** (small, structured, secret): `/morning-signal/config-yaml`, `/morning-signal/anthropic-api-key` (SecureString), and — when set — `/morning-signal/flow-doctor-telegram-bot-token`, `/morning-signal/flow-doctor-telegram-chat-id`, and `/morning-signal/gcp-tts-key` (the Google Chirp3 HD service-account JSON, materialized to a `0600` file and pointed at by `GOOGLE_APPLICATION_CREDENTIALS`). The Telegram + GCP params are optional — absent params are skipped.
   - **From S3** (content whose size can exceed the SSM cap): `prompt.md` and `prompt_weekend.md`, fetched from `s3://{s3_bucket}/{prompts_s3_prefix}<file>` (the bucket comes from `config-yaml`; `prompts_s3_prefix` defaults to `prompts/`). The weekday prompt is required (boot fails loud if missing); the weekend prompt is optional (falls back to the weekday prompt). Prompts live in S3 rather than SSM because SSM Advanced-tier parameters cap at 8,192 chars and a customized prompt can exceed that.
   - Override the SSM region with `MORNING_SIGNAL_SSM_REGION` (default `us-east-1`).
+- `MORNING_SIGNAL_CONFIG=<file>` — read settings and prompts from this one YAML file: everything `config.yaml` holds, plus `prompts: {weekday: ..., weekend: ...}`. For a host whose deployer installs the file with each release, so both are reviewed and rolled back with it. Combined with `MORNING_SIGNAL_USE_SSM=1`, only the secrets come from SSM. Check a file with `generate --dry-run`.
 
-If neither is set, the script behaves as the local CLI — reads config + all prompts from disk, uses the default boto3 credential chain.
+If none is set, the script behaves as the local CLI — reads config + all prompts from disk, uses the default boto3 credential chain.
 
 A representative systemd unit:
 
@@ -209,16 +210,6 @@ Edit freely:
 - Tune the word-count cap (weekday targets ~2,000 words ≈ 9 min audio
   at 1.5× playback; weekend ~3,000 words ≈ 13 min)
 - Adjust the news-window instruction if you want one or two editions
-
-**For the cipher813 deployment specifically**, both prompt files are
-canonical-sourced from the private `alpha-engine-config` repo at
-`apps/morning-signal/prompts/` (with git history, PR review, and a
-`sync.sh` that pushes edits to SSM + the local dev cache in one step).
-The local `prompt*.md` files in this repo are gitignored proprietary IP
-and treated as a derived cache of the canonical source. Fresh public-repo
-clones get the example prompts via `morning-signal init` and edit them
-directly; there's no requirement to use a separate canonical-source repo
-unless you want PR-reviewed prompt changes.
 
 ### `config.yaml` — Infrastructure + metadata
 

@@ -10,6 +10,7 @@ so they see the post-rewrite value.
 from __future__ import annotations
 
 import logging
+import os
 import sys
 from pathlib import Path
 
@@ -22,7 +23,10 @@ log = logging.getLogger("morning-signal")
 BASE_DIR = Path.cwd()
 PROMPT_FILE = BASE_DIR / "prompt.md"
 PROMPT_WEEKEND_FILE = BASE_DIR / "prompt_weekend.md"
-CONFIG_FILE = BASE_DIR / "config.yaml"
+#: Set to one YAML file that holds the settings and, under ``prompts:``, the ``weekday`` and
+#: ``weekend`` prompt. For a host whose deployer installs that file with each release.
+CONFIG_ENV_VAR = "MORNING_SIGNAL_CONFIG"
+CONFIG_FILE = Path(os.environ.get(CONFIG_ENV_VAR) or BASE_DIR / "config.yaml")
 EPISODES_DIR = BASE_DIR / "episodes"
 SCRIPTS_DIR = BASE_DIR / "scripts"
 FEED_FILE = BASE_DIR / "feed.xml"
@@ -107,8 +111,16 @@ def load_prompt(weekend: bool = False) -> str:
     Weekday/trading-day editions use ``prompt.md``; weekend/holiday
     editions use ``prompt_weekend.md``. Both are fully user-customizable
     — self-hosting operators edit them directly (see the ``data/prompt-*``
-    starters for ready-made variants).
+    starters for ready-made variants). With ``MORNING_SIGNAL_CONFIG`` set,
+    both come from that file instead.
     """
+    if os.environ.get(CONFIG_ENV_VAR):
+        edition = "weekend" if weekend else "weekday"
+        prompt = (load_config().get("prompts") or {}).get(edition)
+        if not isinstance(prompt, str) or not prompt.strip():
+            log.error(f"{CONFIG_FILE} has no prompts.{edition}")
+            sys.exit(1)
+        return prompt.strip()
     path = PROMPT_WEEKEND_FILE if weekend else PROMPT_FILE
     if not path.exists():
         log.error(f"Prompt not found: {path}")
