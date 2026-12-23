@@ -156,44 +156,67 @@ def test_publish_only_fails_when_the_feed_lacks_the_episode_unless_it_is_a_day_o
     _run(ge, monkeypatch, "--publish-only")
 
 
-@mock_aws
-def test_half_lost_folder_never_replaces_the_full_live_feed(aws, sample_config, make_episode, monkeypatch, tmp_path):
-    s3 = _bucket()
+DAYS = ["2026-05-10", "2026-05-11", "2026-05-12"]
+#: Under and over the length at which the show notes are cut, with characters of more than one byte.
+SCRIPTS = {"short": "Märkte — heute " * 20, "long": "Märkte — heute " * 250}
+
+
+@pytest.fixture
+def live(aws, sample_config, make_episode, monkeypatch, tmp_path):
+    """A published feed of three days, each with a script and a title of its own."""
+    def make(day: str, **kw):
+        make_episode(day, "am", **{"title": f"Morning Signal — all about {day}", "script_text": SCRIPTS["long"], **kw})
+
     for name, folder in (("EPISODES_DIR", "episodes"), ("SCRIPTS_DIR", "scripts"), ("FEED_FILE", "feed.xml")):
         monkeypatch.setattr(_config, name, tmp_path / folder)
     monkeypatch.chdir(tmp_path)
-    days = ["2026-05-10", "2026-05-11", "2026-05-12", "2026-05-13"]
-    for day in days:
-        make_episode(day, "am")
-    _publish.publish_to_s3(sample_config)  # no live feed yet: nothing to lose
 
     def stored():
-        return {o["Key"]: o["LastModified"] for o in s3.list_objects_v2(Bucket=BUCKET)["Contents"]}, s3.get_object(
-            Bucket=BUCKET, Key="feed.xml")["Body"].read()
+        listed = s3.list_objects_v2(Bucket=BUCKET)["Contents"]
+        return {o["Key"]: s3.get_object(Bucket=BUCKET, Key=o["Key"])["Body"].read() for o in listed}
 
-    before = stored()
-    (tmp_path / "episodes/2026-05-11-am.json").unlink()
-    (tmp_path / "episodes/2026-05-12-am.mp3").unlink()
-    (tmp_path / "scripts/2026-05-13-am.md").unlink()
-    make_episode("2026-05-14", "am")
-    with pytest.raises(_publish.FeedLoss) as refused:
-        _publish.publish_to_s3(sample_config, fresh_uploads={"2026-05-14-am.mp3"})
-    assert "lose 3:" in str(refused.value) and "2026-05-10" not in str(refused.value)
-    assert stored() == before  # not even the new audio went up
+    with mock_aws():
+        s3 = _bucket()
+        make(DAYS[0])
+        make(DAYS[1], script_text=SCRIPTS["short"])
+        make(DAYS[2])
+        _publish.publish_to_s3(sample_config)  # no live feed yet: nothing to lose
+        yield s3, sample_config, make, stored
 
-    # A day like any other: one more episode, one remade shorter, and the oldest dropped by the limit.
-    for day in days[1:]:
-        make_episode(day, "am")
-    make_episode("2026-05-14", "am", audio_bytes=b"x")
-    _publish.publish_to_s3({**sample_config, "feed_max_episodes": 4}, fresh_uploads={"2026-05-14-am.mp3"})
-    make_episode("2026-05-14", "am", audio_bytes=b"")
-    with pytest.raises(_publish.FeedLoss, match="audio 0 of 1 bytes"):
-        _publish.publish_to_s3({**sample_config, "feed_max_episodes": 4}, fresh_uploads={"2026-05-14-am.mp3"})
 
+@pytest.mark.parametrize("day", DAYS[1:])
+@pytest.mark.parametrize("kept", [None, 0, 0.1, 0.5, 0.99])
+@pytest.mark.parametrize("file", ["episodes/{}-am.json", "episodes/{}-am.mp3", "scripts/{}-am.md"])
+def test_lost_or_cut_file_never_reaches_the_live_feed(live, tmp_path, file, kept, day):
+    _s3, config, make, stored = live
+    path = tmp_path / file.format(day)
+    whole, before = path.read_bytes(), stored()
+    path.unlink()
+    if kept is not None:
+        path.write_bytes(whole[: int(len(whole) * kept)])
+    make("2026-05-13")
+    today = {"2026-05-13-am.mp3"}
+    with pytest.raises(_publish.FeedLoss, match=f"{day}-am.mp3: ") as refused:
+        _publish.publish_to_s3(config, fresh_uploads=today)
+    assert not [other for other in DAYS if other != day and other in str(refused.value)]
+    assert stored() == before  # not even today's audio went up
+
+    # With the file back, a day like any other: one more episode, and the limit drops the oldest. Then today's is
+    # made again, and is shorter.
+    path.write_bytes(whole)
+    limited = {**config, "feed_max_episodes": 3}
+    _publish.publish_to_s3(limited, fresh_uploads=today)
+    make("2026-05-13", script_text=SCRIPTS["short"], audio_bytes=b"x", title="T")
+    _publish.publish_to_s3(limited, fresh_uploads=today)
+
+
+def test_unreadable_live_feed_is_replaced_only_on_demand(live):
+    s3, config, _make, stored = live
     s3.put_object(Bucket=BUCKET, Key="feed.xml", Body=b"<rss><channel>")
     with pytest.raises(_publish.FeedLoss, match="not a readable feed"):
-        _publish.publish_to_s3(sample_config)
-    _publish.publish_to_s3(sample_config, allow_loss=True)
+        _publish.publish_to_s3(config)
+    _publish.publish_to_s3(config, allow_loss=True)
+    assert b"2026-05-10-am.mp3" in stored()["feed.xml"]
 
 
 @mock_aws

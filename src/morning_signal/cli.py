@@ -148,7 +148,7 @@ def generate(
     ),
     force: bool = typer.Option(
         False, "--force", help="Regenerate + re-upload even if the episode already exists. With --publish-only: "
-        "publish even if the live feed loses episodes by it."
+        "publish even if something in the live feed is lost by it."
     ),
     dry_run: bool = typer.Option(
         False, "--dry-run",

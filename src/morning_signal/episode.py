@@ -311,7 +311,7 @@ def main():
                         help="Rebuild feed and re-publish existing episodes. Fails if the feed then lacks this edition")
     parser.add_argument("--force", action="store_true",
                         help="Force regenerate + re-upload even if episode already exists. With --publish-only: "
-                             "publish even if the live feed loses episodes by it")
+                             "publish even if something in the live feed is lost by it")
     parser.add_argument("--dry-run", action="store_true",
                         help="Validate setup (config, prompt, env, AWS creds) without making any API calls")
     args = parser.parse_args()

@@ -18,7 +18,7 @@ class FeedLoss(Exception):
 
 
 def _refuse_loss(s3, config: dict, feed_xml: str, fresh_uploads: set) -> None:
-    """Raise :class:`FeedLoss` if ``feed_xml`` lacks something the live feed has.
+    """Raise :class:`FeedLoss` if anything in ``feed_xml`` is missing or smaller than in the live feed.
 
     The feed is made from the local folders alone, so a folder that was lost or half copied would
     replace a full feed with a short one.
@@ -36,15 +36,15 @@ def _refuse_loss(s3, config: dict, feed_xml: str, fresh_uploads: set) -> None:
         raise FeedLoss(f"nothing published: s3://{bucket}/{key} is not a readable feed: {exc}") from exc
     if losses:
         raise FeedLoss(
-            f"nothing published: the feed would lose {len(losses)}: {', '.join(losses)}. Put the files back in "
-            f"{_config.EPISODES_DIR} and {_config.SCRIPTS_DIR}. If they were removed on purpose, run once "
+            f"nothing published: the feed would lose {len(losses)}: {'; '.join(losses)}. Put the files back in "
+            f"{_config.EPISODES_DIR} and {_config.SCRIPTS_DIR}. If the change is intended, run once "
             f"with --publish-only --force."
         )
 
 
 def publish_to_s3(config: dict, fresh_uploads: set | None = None, allow_loss: bool = False) -> None:
-    """Upload episodes + feed.xml + artwork to S3. Before the first upload, refuse a feed that
-    lacks something the live one has, unless ``allow_loss``.
+    """Upload episodes + feed.xml + artwork to S3. Before the first upload, refuse a feed in
+    which something is missing or smaller than in the live one, unless ``allow_loss``.
 
     fresh_uploads is a set of MP3 filenames that were generated in this run
     and must always be uploaded (overwriting any existing S3 object). HEAD-skip
