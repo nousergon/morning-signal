@@ -13,6 +13,47 @@ from pathlib import Path
 from morning_signal import config as _config
 
 
+_ITUNES = "{http://www.itunes.com/dtds/podcast-1.0.dtd}"
+
+
+def _shown(config: dict, episodes_dir: Path) -> tuple[list[Path], str]:
+    """The metadata files the feed shows, newest first, and the oldest name its limit keeps."""
+    files = sorted(episodes_dir.glob("*.json"), reverse=True)
+    limit = config.get("feed_max_episodes", 90)
+    kept = files[:limit]
+    return kept, kept[-1].stem if kept and len(files) > limit else ""
+
+
+def feed_losses(config: dict, episodes_dir: Path, live: bytes, new: str, fresh: set[str]) -> list[str]:
+    """What readers of the ``live`` feed would lose with ``new``: an episode, some of its audio, or its script.
+
+    Episodes the feed's own limit drops are no loss. An episode in ``fresh`` was just made, so it may be shorter.
+    """
+    def items(xml) -> dict[str, tuple[int, bool]]:
+        found = {}
+        for item in ET.fromstring(xml).iter("item"):
+            enclosure = item.find("enclosure")
+            if enclosure is not None:
+                name = enclosure.get("url", "").rsplit("/", 1)[-1]
+                found[name] = (int(enclosure.get("length") or 0), item.find(f"{_ITUNES}duration") is not None)
+        return found
+
+    after, losses = items(new), []
+    oldest = _shown(config, episodes_dir)[1]
+    for name, (size, script) in items(live).items():
+        if Path(name).stem < oldest:
+            continue
+        if name not in after:
+            losses.append(f"{name} (missing)")
+            continue
+        size_after, script_after = after[name]
+        if size_after < size and (name not in fresh or not size_after):
+            losses.append(f"{name} (audio {size_after} of {size} bytes)")
+        elif script and not script_after:
+            losses.append(f"{name} (script missing)")
+    return losses
+
+
 def generate_feed(
     config: dict,
     episodes_dir: Path,
@@ -30,7 +71,6 @@ def generate_feed(
         RSS XML string
     """
     pc = config["podcast"]
-    max_eps = config.get("feed_max_episodes", 90)
     prefix = config.get("s3_prefix", "").strip("/")
     if prefix:
         prefix += "/"
@@ -85,9 +125,7 @@ def generate_feed(
 
     # ── Add episodes ────────────────────────────────────────────────────
 
-    meta_files = sorted(episodes_dir.glob("*.json"), reverse=True)[:max_eps]
-
-    for mf in meta_files:
+    for mf in _shown(config, episodes_dir)[0]:
         try:
             meta = json.loads(mf.read_text())
         except (json.JSONDecodeError, OSError):

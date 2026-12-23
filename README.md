@@ -292,6 +292,7 @@ Contributions are welcome — see [`CONTRIBUTING.md`](CONTRIBUTING.md) for dev s
 ```bash
 python generate_episode.py --publish-only
 ```
+Every publish first compares the new feed with the live one. It uploads nothing and exits 1 if readers would lose an episode, audio or show notes, for example because `episodes/` is incomplete. If you removed them on purpose, add `--force` once. The credentials need `s3:ListBucket` on the bucket: without it S3 answers "denied" instead of "not there" for the first feed.
 
 **Skip a dedup**
 ```bash

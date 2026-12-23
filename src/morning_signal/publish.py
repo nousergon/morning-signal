@@ -7,12 +7,44 @@ from pathlib import Path
 
 from morning_signal import config as _config
 from morning_signal.aws import _aws_client
+from morning_signal.feed import feed_losses, generate_feed
+from morning_signal.watchdog import _is_missing, feed_key
 
 log = logging.getLogger("morning-signal")
 
 
-def publish_to_s3(config: dict, fresh_uploads: set | None = None) -> None:
-    """Upload episodes + feed.xml + artwork to S3.
+class FeedLoss(Exception):
+    """The new feed would take something from its readers, or the live one can't be read to tell."""
+
+
+def _refuse_loss(s3, config: dict, feed_xml: str, fresh_uploads: set) -> None:
+    """Raise :class:`FeedLoss` if ``feed_xml`` lacks something the live feed has.
+
+    The feed is made from the local folders alone, so a folder that was lost or half copied would
+    replace a full feed with a short one.
+    """
+    bucket, key = config["s3_bucket"], feed_key(config)
+    try:
+        live = s3.get_object(Bucket=bucket, Key=key)["Body"].read()
+    except Exception as exc:  # noqa: BLE001 — a first feed has nothing to lose; the rest is a refusal
+        if _is_missing(exc):
+            return
+        raise FeedLoss(f"nothing published: can't read s3://{bucket}/{key}: {exc}") from exc
+    try:
+        losses = feed_losses(config, _config.EPISODES_DIR, live, feed_xml, fresh_uploads)
+    except (SyntaxError, ValueError) as exc:  # ET.ParseError is a SyntaxError
+        raise FeedLoss(f"nothing published: s3://{bucket}/{key} is not a readable feed: {exc}") from exc
+    if losses:
+        raise FeedLoss(
+            f"nothing published: the feed would lose {len(losses)}: {', '.join(losses)}. Put the files back in "
+            f"{_config.EPISODES_DIR} and {_config.SCRIPTS_DIR}. If they were removed on purpose, run once "
+            f"with --publish-only --force."
+        )
+
+
+def publish_to_s3(config: dict, fresh_uploads: set | None = None, allow_loss: bool = False) -> None:
+    """Upload episodes + feed.xml + artwork to S3. Before the first upload, refuse a feed that
+    lacks something the live one has, unless ``allow_loss``.
 
     fresh_uploads is a set of MP3 filenames that were generated in this run
     and must always be uploaded (overwriting any existing S3 object). HEAD-skip
@@ -33,6 +65,10 @@ def publish_to_s3(config: dict, fresh_uploads: set | None = None) -> None:
             str(local_path), bucket, s3_key,
             ExtraArgs={"ContentType": content_type},
         )
+
+    feed_xml = generate_feed(config, _config.EPISODES_DIR, config["base_url"])
+    if not allow_loss:
+        _refuse_loss(s3, config, feed_xml, fresh_uploads)
 
     log.info(f"Publishing to s3://{bucket}/{prefix}...")
 
@@ -59,9 +95,6 @@ def publish_to_s3(config: dict, fresh_uploads: set | None = None) -> None:
             upload(art, f"{prefix}{art.name}", ct)
             break
 
-    # Generate and upload feed
-    from morning_signal.feed import generate_feed
-    feed_xml = generate_feed(config, _config.EPISODES_DIR, config["base_url"])
     _config.FEED_FILE.write_text(feed_xml)
     upload(_config.FEED_FILE, f"{prefix}feed.xml", "application/rss+xml")
 

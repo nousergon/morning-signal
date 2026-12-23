@@ -310,7 +310,8 @@ def main():
     parser.add_argument("--publish-only", action="store_true",
                         help="Rebuild feed and re-publish existing episodes. Fails if the feed then lacks this edition")
     parser.add_argument("--force", action="store_true",
-                        help="Force regenerate + re-upload even if episode already exists")
+                        help="Force regenerate + re-upload even if episode already exists. With --publish-only: "
+                             "publish even if the live feed loses episodes by it")
     parser.add_argument("--dry-run", action="store_true",
                         help="Validate setup (config, prompt, env, AWS creds) without making any API calls")
     args = parser.parse_args()
@@ -480,7 +481,9 @@ def main():
 
             if not args.script_only and not args.no_publish:
                 progress.update(phase, description="[bold blue]Publishing to S3")
-                publish_to_s3(config, fresh_uploads=fresh_uploads)
+                publish_to_s3(
+                    config, fresh_uploads=fresh_uploads, allow_loss=args.publish_only and args.force,
+                )
                 # The checkpoint follows VERIFIED delivery: the feed carries
                 # this episode and its enclosure is present and non-empty.
                 # Any failure above or here leaves the episode `generated`,
