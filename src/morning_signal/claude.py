@@ -1217,7 +1217,7 @@ def _attempt_episode(
         #      each. Adopt the recovered draft only if it covers strictly more.
         #      This actually FIXES the recurring political-segment drop (4th
         #      occurrence 2026-06-29) instead of only alerting on it.
-        #   2. PUBLISH + REPORT (degraded-coverage policy, 2026-06-26, Brian) — if
+        #   2. PUBLISH + REPORT (degraded-coverage policy, 2026-06-26) — if
         #      recovery is disabled or still can't cover the segment, an uncovered
         #      segment is a QUALITY defect, not grounds to withhold the whole
         #      episode: every OTHER segment is grounded, so a pod with one stale
