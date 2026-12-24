@@ -186,7 +186,8 @@ def step_create_bucket(bucket_name: str, region: str = "us-west-2") -> StepResul
                 "Effect": "Allow",
                 "Principal": "*",
                 "Action": "s3:GetObject",
-                "Resource": f"arn:aws:s3:::{bucket_name}/*",
+                # Never the whole bucket: archive/ and ops/ are not for readers.
+                "Resource": [f"arn:aws:s3:::{bucket_name}/{path}" for path in ("episodes/*", "feed.xml", "artwork.*")],
             }
         ],
     }

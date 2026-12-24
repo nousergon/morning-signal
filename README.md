@@ -92,7 +92,7 @@ EOF
 )"
 ```
 
-The bucket must be publicly readable so podcast apps can fetch the episodes.
+Podcast apps must be able to read these three paths. With an `s3_prefix`, put it before each of them.
 
 ### 4. Verify
 
@@ -307,7 +307,9 @@ Every publish first compares the new feed with the live one. It uploads nothing 
 
 **Lost or new machine**
 
-Nothing to copy. A publishing run keeps each script and metadata file in the bucket under `archive/`, and first fetches what the machine lacks, audio included. To remove an episode for good, delete its files in `episodes/`, `scripts/` and `archive/` of the bucket, then run `--publish-only --force` once.
+Nothing to copy. The bucket's `archive/` holds the script and metadata of every published episode, one file each, and is their home. Each publishing run first makes `episodes/` and `scripts/` equal to it, audio included; only a take that was made later and waits for its publication stays. If two machines make the same episode, the one made last wins on both.
+
+**Correct or remove an episode.** To correct the show notes, change `script` in `archive/<episode>.json` in the bucket: a change on the machine is undone by the next run. To remove an episode for good, delete it in the bucket (`archive/<episode>.json`, `episodes/<episode>.mp3`) and its files in `episodes/` and `scripts/` of every machine: a machine that still has them puts it back. Then run `--publish-only`, with `--force` once if the feed gets shorter.
 
 **Skip a dedup**
 ```bash

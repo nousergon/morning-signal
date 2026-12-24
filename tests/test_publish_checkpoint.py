@@ -422,7 +422,7 @@ def test_feed_carrying_the_episode_is_healthy(aws):
 def test_corrupt_metadata_is_absent_and_mark_published_ignores_missing(fresh_ge_module, tmp_episodes_dir):
     (tmp_episodes_dir / f"{STEM}.json").write_text("{not json")
     assert fresh_ge_module._episode_state(DATE, EDITION) == "absent"
-    fresh_ge_module.mark_published("2099-01-01", "am", "u")  # no metadata: no-op
+    fresh_ge_module.mark_published({}, "2099-01-01", "am", "u")  # no metadata: no-op
     assert not (tmp_episodes_dir / "2099-01-01-am.json").exists()
 
 

@@ -1,12 +1,15 @@
-"""The bucket's ``archive/``: every script and every metadata file, which no reader of the feed needs.
+"""The bucket's ``archive/``: the home of every published episode's script and metadata.
 
-The feed is made from them, and they were on one machine only. So a new or half-copied data folder fills
-itself from the bucket at the start of the next publishing run.
+The feed is made from them, and they were on one machine only. ``archive/<episode>.json`` holds both, so
+that no reader ever sees half an episode. The local ``episodes/`` and ``scripts/`` are a working copy:
+each publishing run makes them equal to the archive, except for a take that was made later and still
+waits for its publication.
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
 from pathlib import Path
@@ -25,51 +28,100 @@ def _place(config: dict) -> tuple[object, str, str]:
     return client, config["s3_bucket"], f"{prefix}/" if prefix else ""
 
 
-def _kept(s3, bucket: str, prefix: str) -> list[tuple[Path, str, dict[str, str]]]:
-    """Folder, file ending and what the archive has of it (key: checksum). Scripts first: the metadata file
-    is what makes an episode exist."""
-    folders = []
-    for folder, suffix in ((_config.SCRIPTS_DIR, ".md"), (_config.EPISODES_DIR, ".json")):
-        pages = s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=f"{prefix}archive/{folder.name}/")
-        have = {o["Key"]: o["ETag"].strip('"') for page in pages for o in page.get("Contents", [])}
-        folders.append((folder, suffix, {k: v for k, v in have.items() if k.endswith(suffix)}))
-    return folders
+def _have(s3, bucket: str, prefix: str) -> dict[str, tuple[str, str]]:
+    """Episode: key and checksum of what the archive has of it."""
+    pages = s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=f"{prefix}archive/")
+    return {Path(o["Key"]).stem: (o["Key"], o["ETag"].strip('"')) for page in pages for o in page.get("Contents", [])
+            if o["Key"].endswith(".json")}
 
 
-def _fetch(s3, bucket: str, key: str, path: Path) -> None:
+def _script(stem: str) -> str:
+    """Empty for an old episode that never had one."""
+    path = _config.SCRIPTS_DIR / f"{stem}.md"
+    return path.read_text() if path.exists() else ""
+
+
+def _local(path: Path) -> dict | None:
+    """The episode as this machine has it, or None: no file, a damaged one, or no episode."""
+    try:
+        meta = json.loads(path.read_text())
+        script = _script(path.stem)
+    except (OSError, ValueError):
+        return None
+    return {**meta, "script": script} if isinstance(meta, dict) and meta.get("audio_file") else None
+
+
+def _body(episode: dict) -> bytes:
+    return json.dumps(episode, indent=2).encode()
+
+
+def _take(episode: dict | None) -> tuple[str, bool]:
+    """Orders the takes of one episode: a later one is newer, and published is newer than waiting."""
+    if not episode:
+        return "", False
+    return episode.get("generated_at") or "", "published_at" not in episode or bool(episode["published_at"])
+
+
+def _write(path: Path, text: str) -> None:
     """Whole or not at all."""
     part = path.with_name(f".{path.name}.tmp")
-    s3.download_file(bucket, key, str(part))
+    part.write_text(text)
     os.replace(part, path)
-    log.info(f"  <- s3://{bucket}/{key}")
 
 
 def restore(config: dict) -> None:
-    """Fetch each file that this machine lacks. A file that is here is never touched."""
+    """Make this machine's published episodes equal to the archive's."""
     s3, bucket, prefix = _place(config)
-    for folder, _, have in _kept(s3, bucket, prefix):
-        for key in have:
-            path = folder / Path(key).name
-            if not path.exists():
-                _fetch(s3, bucket, key, path)
+    for stem, (key, etag) in _have(s3, bucket, prefix).items():
+        path = _config.EPISODES_DIR / f"{stem}.json"
+        local = _local(path)
+        if local and hashlib.md5(_body(local), usedforsecurity=False).hexdigest() == etag:
+            continue
+        try:
+            kept = json.loads(s3.get_object(Bucket=bucket, Key=key)["Body"].read())
+            script, take = kept["script"], _take(kept)
+        except (ValueError, KeyError, TypeError) as exc:
+            raise ValueError(f"s3://{bucket}/{key} is damaged: no JSON object with a script") from exc
+        if local == kept:
+            continue
+        if _take(local) > take:
+            if _take(local)[1] and local["script"]:  # else it waits, and goes there once it is published
+                s3.put_object(Bucket=bucket, Key=key, Body=_body(local))
+            continue
+        log.info(f"  <- s3://{bucket}/{key}")
+        if _take(local)[0] != take[0]:
+            path.with_suffix(".mp3").unlink(missing_ok=True)  # of another take: fetched below
+        if script:
+            _write(_config.SCRIPTS_DIR / f"{stem}.md", script)
+        _write(path, json.dumps({k: v for k, v in kept.items() if k != "script"}, indent=2))
     # The feed names the size of the audio.
     for metadata in shown_episodes(config, _config.EPISODES_DIR)[0]:
         audio = metadata.with_suffix(".mp3")
-        if audio.exists():
+        if audio.exists() or not _take(_local(metadata))[1]:  # the bucket's audio is of a published take
             continue
+        part = audio.with_name(f".{audio.name}.tmp")
         try:
-            _fetch(s3, bucket, f"{prefix}episodes/{audio.name}", audio)
+            s3.download_file(bucket, f"{prefix}episodes/{audio.name}", str(part))
         except Exception as exc:  # noqa: BLE001 — never published: the feed check names what readers would lose
             if not _is_missing(exc):
                 raise
+        else:
+            os.replace(part, audio)
 
 
-def keep(config: dict) -> None:
-    """Upload each script and metadata file that the archive lacks or has in another version."""
+def keep(config: dict, stem: str, meta: dict) -> None:
+    """Archive one episode that was just published, before this machine calls it so: a failed upload
+    leaves it waiting, and the next run repeats it."""
     s3, bucket, prefix = _place(config)
-    for folder, suffix, have in _kept(s3, bucket, prefix):
-        for path in sorted(folder.glob(f"[!.]*{suffix}")):
-            key, body = f"{prefix}archive/{folder.name}/{path.name}", path.read_bytes()
-            if have.get(key) != hashlib.md5(body, usedforsecurity=False).hexdigest():
-                s3.put_object(Bucket=bucket, Key=key, Body=body)
-                log.info(f"  -> s3://{bucket}/{key}")
+    episode = {**meta, "script": _script(stem)}
+    s3.put_object(Bucket=bucket, Key=f"{prefix}archive/{stem}.json", Body=_body(episode))
+
+
+def keep_rest(config: dict) -> None:
+    """Archive the published episodes that the archive lacks: those from before it existed."""
+    have = _have(*_place(config))
+    for path in _config.EPISODES_DIR.glob("*.json"):
+        episode = _local(path)
+        if episode and path.stem not in have and _take(episode)[1]:
+            episode.pop("script")
+            keep(config, path.stem, episode)
