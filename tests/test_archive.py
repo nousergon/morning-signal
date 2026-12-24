@@ -9,6 +9,7 @@ import pytest
 from moto import mock_aws
 
 from morning_signal import config as _config
+from morning_signal.publish import FeedLoss
 from tests.test_publish_checkpoint import BUCKET, DATE, STEM, _bucket, _run, env  # noqa: F401
 
 
@@ -86,14 +87,17 @@ def test_an_older_machine_takes_the_newer_take_and_a_damaged_file_is_replaced(en
 
 
 @mock_aws
-def test_show_notes_taken_back_in_the_archive_leave_the_feed(env, monkeypatch):  # noqa: F811
+def test_show_notes_taken_back_in_the_archive_leave_the_feed_once_confirmed(env, monkeypatch):  # noqa: F811
     ge, _, _ = env
     s3 = _bucket()
+    monkeypatch.setattr(ge, "generate_script", lambda *a, **k: "briefing. " * 300)  # long enough for a duration
     _run(ge, monkeypatch)
     key = f"archive/{STEM}.json"
     kept = json.loads(s3.get_object(Bucket=BUCKET, Key=key)["Body"].read())
     s3.put_object(Bucket=BUCKET, Key=key, Body=json.dumps(kept | {"script": ""}).encode())
-    _run(ge, monkeypatch, "--publish-only")
+    with pytest.raises(FeedLoss):  # a feed that got shorter waits for a person, as the README says
+        _run(ge, monkeypatch, "--publish-only")
+    _run(ge, monkeypatch, "--publish-only", "--force")
     assert "briefing." not in s3.get_object(Bucket=BUCKET, Key="feed.xml")["Body"].read().decode()
     assert json.loads(s3.get_object(Bucket=BUCKET, Key=key)["Body"].read())["script"] == ""
 
