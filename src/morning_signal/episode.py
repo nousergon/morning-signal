@@ -476,6 +476,7 @@ def main():
         log.info(f"Episode {args.date}-{args.edition} already exists; skipping (use --force to regenerate).")
         if not (args.script_only or args.no_publish):
             verify_publication(config, args.date, args.edition)  # the feed may have lost it since
+            _archive.keep(config)  # or the last run could not
         return
     resume = state == "generated"
     if resume and (args.script_only or args.no_publish):

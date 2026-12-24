@@ -49,3 +49,50 @@ def test_an_archive_that_cannot_be_read_stops_the_run_before_it_pays(env, monkey
     with pytest.raises(Exception, match="NoSuchBucket"):
         _run(ge, monkeypatch, date=DATE)
     assert calls == []
+
+
+@mock_aws
+def test_a_failed_upload_is_made_up_by_the_next_run_although_the_episode_is_out(env, monkeypatch):  # noqa: F811
+    ge, _, calls = env
+    _bucket()
+    with monkeypatch.context() as broken:
+        broken.setattr(ge._archive, "keep", lambda config: (_ for _ in ()).throw(OSError("no network")))
+        with pytest.raises(OSError):
+            _run(ge, monkeypatch)
+    _run(ge, monkeypatch)
+    before = _files()
+    for folder in (_config.EPISODES_DIR, _config.SCRIPTS_DIR):
+        shutil.rmtree(folder)
+    _run(ge, monkeypatch)
+    assert _files() == before and calls == ["llm", "tts"]
+
+
+@mock_aws
+def test_an_older_machine_takes_the_newer_take_and_never_overwrites_it(env, monkeypatch, tmp_path):  # noqa: F811
+    ge, _, _ = env
+    s3 = _bucket()
+    _run(ge, monkeypatch)
+    folders = (_config.EPISODES_DIR, _config.SCRIPTS_DIR)
+    for folder in folders:
+        shutil.copytree(folder, tmp_path / "older" / folder.name)
+    script = _config.SCRIPTS_DIR / f"{STEM}.md"
+    monkeypatch.setattr(ge, "generate_script", lambda *a, **k: "A new take.")
+    monkeypatch.setattr(ge, "synthesize", lambda text, path, config: path.write_bytes(b"new audio"))
+    _run(ge, monkeypatch, "--force")
+    newer = _files()
+
+    for folder in folders:
+        shutil.rmtree(folder)
+        shutil.copytree(tmp_path / "older" / folder.name, folder)
+    assert script.read_text() != "A new take."
+    _run(ge, monkeypatch, "--publish-only")
+    assert _files() == newer
+    assert s3.get_object(Bucket=BUCKET, Key=f"archive/scripts/{STEM}.md")["Body"].read() == b"A new take."
+
+    # Both changed: nothing is uploaded, and the message names the file.
+    s3.put_object(Bucket=BUCKET, Key=f"archive/scripts/{STEM}.md", Body=b"Corrected elsewhere.")
+    script.write_text("Corrected here.")
+    with pytest.raises(RuntimeError, match=f"{STEM}.md was changed here"):
+        _run(ge, monkeypatch, "--publish-only")
+    assert script.read_text() == "Corrected here."
+    assert s3.get_object(Bucket=BUCKET, Key=f"archive/scripts/{STEM}.md")["Body"].read() == b"Corrected elsewhere."

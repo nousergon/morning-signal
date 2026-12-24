@@ -296,7 +296,7 @@ Every publish first compares the new feed with the live one. It uploads nothing 
 
 **Lost or new machine**
 
-Nothing to copy. A publishing run keeps each script and metadata file in the bucket under `archive/`, and first fetches what the machine lacks, audio included. To remove an episode for good, delete its files in `episodes/`, `scripts/` and `archive/` of the bucket, then run `--publish-only --force` once.
+Nothing to copy. A publishing run keeps each script and metadata file in the bucket under `archive/`, and first fetches what the machine lacks or has in an older version, audio included. If the same file was changed on two machines, the run stops and names it: delete the one you don't want. To remove an episode for good, delete its files in the bucket (`episodes/`, `archive/episodes/` and `archive/scripts/`) and in `episodes/` and `scripts/` of every machine, then run `--publish-only --force` once: a file that is left on a machine is uploaded again.
 
 **Skip a dedup**
 ```bash
