@@ -10,6 +10,7 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+from morning_signal import archive as _archive
 from morning_signal import aws as _aws
 from morning_signal import config as _config
 from morning_signal.claude import generate_script
@@ -464,6 +465,8 @@ def main():
         log.info(f"Skipping PM edition for {args.date}: non-trading day (weekend AM ships the deeper edition).")
         return
 
+    if not (args.script_only or args.no_publish):
+        _archive.restore(config)
     # Front-door dedup: don't re-burn Claude+Polly+S3 on accidental re-runs.
     # Only a VERIFIED delivery counts as done. A generated-but-unpublished
     # episode (a publish or verify failure last time) resumes publication
@@ -548,6 +551,7 @@ def main():
                     mark_published(*episode, verify_publication(config, *episode))
                 if args.publish_only and own not in waiting and not _is_day_off(config, *own):
                     verify_publication(config, *own)
+                _archive.keep(config)
 
             progress.update(phase, description="[bold green]Done", completed=1)
 

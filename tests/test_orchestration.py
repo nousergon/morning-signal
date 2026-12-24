@@ -15,6 +15,8 @@ from moto import mock_aws
 from morning_signal import claude as _claude
 from morning_signal import config as _config
 
+pytestmark = pytest.mark.usefixtures("no_archive")
+
 
 REGION = "us-west-2"
 

@@ -87,7 +87,7 @@ aws s3 mb "s3://$BUCKET" --region "$REGION"
 aws s3api put-public-access-block --bucket "$BUCKET" \
   --public-access-block-configuration BlockPublicAcls=false,IgnorePublicAcls=false,BlockPublicPolicy=false,RestrictPublicBuckets=false
 aws s3api put-bucket-policy --bucket "$BUCKET" --policy "$(cat <<EOF
-{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":"*","Action":"s3:GetObject","Resource":"arn:aws:s3:::$BUCKET/*"}]}
+{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":"*","Action":"s3:GetObject","Resource":["arn:aws:s3:::$BUCKET/episodes/*","arn:aws:s3:::$BUCKET/feed.xml","arn:aws:s3:::$BUCKET/artwork.*"]}]}
 EOF
 )"
 ```
@@ -293,6 +293,10 @@ Contributions are welcome — see [`CONTRIBUTING.md`](CONTRIBUTING.md) for dev s
 python generate_episode.py --publish-only
 ```
 Every publish first compares the new feed with the live one. It uploads nothing and exits 1 if an episode, or any field of one, is missing or smaller than before, for example because `episodes/` is incomplete. If you meant it, add `--force` once. A higher `tts.speed` needs that too, because it shortens every duration. The credentials need `s3:ListBucket` on the bucket: without it S3 answers "denied" instead of "not there" for the first feed.
+
+**Lost or new machine**
+
+Nothing to copy. A publishing run keeps each script and metadata file in the bucket under `archive/`, and first fetches what the machine lacks, audio included. To remove an episode for good, delete its files in `episodes/`, `scripts/` and `archive/` of the bucket, then run `--publish-only --force` once.
 
 **Skip a dedup**
 ```bash

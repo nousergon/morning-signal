@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-26
+
+### Fixed
+
+- **A lost disk lost every script and all episode details.** They were on one machine only, and the feed is made from them. A publishing run now keeps both in the bucket under `archive/`, and first fetches whatever the machine lacks, audio included. So a new machine needs no copied folder. A removed episode must also be removed from `archive/`, or it comes back. The credentials need `s3:ListBucket`, `s3:GetObject` and `s3:PutObject` for the bucket. If your bucket policy opens the whole bucket to readers, narrow it to the three paths in the README: `archive/` is not for them.
+
 ## [0.3.0] - 2026-12-23
 
 ### Added
