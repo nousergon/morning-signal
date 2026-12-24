@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import imageio_ffmpeg
 import pytest
 from moto import mock_aws
 
 from morning_signal import claude as _claude
 from morning_signal import config as _config
+
+pytestmark = pytest.mark.usefixtures("no_archive")
 
 
 REGION = "us-west-2"
@@ -38,22 +42,15 @@ def test_concat_mp3s_joins_files(fresh_ge_module, tmp_path):
     assert out.read_bytes() == b"AAABBB"
 
 
-def test_adjust_speed_invokes_ffmpeg(fresh_ge_module, tmp_path):
+def test_adjust_speed_shortens_real_audio_with_the_bundled_ffmpeg(fresh_ge_module, tmp_path, monkeypatch):
+    """The wheel's own program must read and write MP3 and know atempo, on a host without ffmpeg."""
+    monkeypatch.setenv("PATH", str(tmp_path))
+    exe = imageio_ffmpeg.get_ffmpeg_exe()
     mp3 = tmp_path / "x.mp3"
-    mp3.write_bytes(b"ORIGINAL")
-
-    def fake_run(*args, **kwargs):
-        cmd = args[0]
-        assert cmd[0] == "ffmpeg"
-        assert "atempo=1.5" in cmd
-        # Simulate ffmpeg producing the tmp output that the function then renames over
-        tmp_out = Path(cmd[-1])
-        tmp_out.write_bytes(b"ADJUSTED")
-        return MagicMock(returncode=0)
-
-    with patch("subprocess.run", side_effect=fake_run):
-        fresh_ge_module._adjust_speed(mp3, 1.5)
-    assert mp3.read_bytes() == b"ADJUSTED"
+    subprocess.run([exe, "-f", "lavfi", "-i", "sine=duration=6", "-ar", "24000", str(mp3)], check=True, capture_output=True)
+    fresh_ge_module._adjust_speed(mp3, 1.5)
+    pcm = subprocess.run([exe, "-i", str(mp3), "-f", "s16le", "-"], check=True, capture_output=True).stdout
+    assert len(pcm) / 2 / 24000 == pytest.approx(4, abs=0.1)
 
 
 # ── tts_polly (via moto Polly mock) ──────────────────────────────────────────
@@ -596,6 +593,7 @@ def test_main_dedup_skips_when_episode_exists(
 
     monkeypatch.setattr(sys, "argv", ["generate_episode.py", "--date", "2026-05-14", "--edition", "am"])
 
+    monkeypatch.setattr(fresh_ge_module, "verify_publication", lambda *a: "the feed has it")
     # No anthropic / polly mocks needed — main() should bail before touching them
     fresh_ge_module.main()
 
@@ -757,4 +755,5 @@ def test_main_default_edition_auto_detected(
     monkeypatch.setattr(fresh_ge_module, "_default_edition", lambda: "pm")
     monkeypatch.setattr(sys, "argv", ["generate_episode.py", "--date", "2026-05-14"])
 
+    monkeypatch.setattr(fresh_ge_module, "verify_publication", lambda *a: "the feed has it")
     fresh_ge_module.main()  # dedup-bail, no AWS/Claude calls

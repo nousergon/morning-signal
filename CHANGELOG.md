@@ -7,7 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-26
+
 ### Fixed
+
+- **A lost disk lost every script and all episode details.** They were on one machine only, and the feed is made from them. The bucket's `archive/` is now their home: a published episode's script and metadata go there in one file, before the machine marks it as published, so an upload that failed is repeated by the next run. Each publishing run first makes the machine equal to the archive, audio included. So a new machine needs no copied folder, an old one that runs again takes the newer episodes, and a damaged file is replaced. **A script that you correct on the machine is undone by the next run: correct it in the archive** (README, "Correct or remove an episode"). The credentials need `s3:ListBucket`, `s3:GetObject` and `s3:PutObject` for the bucket.
+- **The setup wizard and the README opened the whole bucket to readers.** They now open only the episodes, the feed and the artwork. If you used either, narrow your bucket policy to the three paths in the README, each after your `s3_prefix` if you have one: `archive/` and `ops/` are not for readers.
+
+## [0.3.0] - 2026-12-23
+
+### Added
+
+- **`MORNING_SIGNAL_CONFIG` names one YAML file that holds the settings and, under `prompts:`, the `weekday` and `weekend` prompt.** A host whose deployer installs that file with each release then keeps settings and prompts in version control. With it, `MORNING_SIGNAL_USE_SSM=1` fetches only the secrets, and `generate --dry-run` shows whether the file is complete: a required setting or prompt that is missing, or a key that is not known, stops every run. So a misspelt `news_context` can't switch the digest off in silence. The Telegram token and chat are refused in this file. Without it nothing changes.
+
+### Changed
+
+- **ffmpeg comes with the package, through `imageio-ffmpeg`, and no longer from the host.** Every host runs the program its lock names. `IMAGEIO_FFMPEG_EXE` still names another one. `generate --dry-run` runs it, and fails when it can't. The program is under the GPL and runs as a separate process. A checkout that is updated without its requirements stops at import: run `pip install -e .` with the update.
+
+### Fixed
+
+- **Moving the data directory removed the show notes, sizes and durations of all earlier episodes from the feed.** The feed followed the absolute paths recorded when each episode was made. It now looks for the files by name in the current `episodes/` and `scripts/`. A generated but unpublished episode also resumes after such a move, instead of being made and paid for again.
+- **`--publish-only` ended well when the feed did not carry the episode.** It now exits 1 unless the published feed has the episode of the requested date and edition, or that day is a day off. A run that finds its episode already published checks the feed too. Without `--edition` the clock picks it, so an afternoon run needs `--edition am` where only a morning edition airs.
+- **A lost or half-copied data folder replaced the full feed with a short one.** The feed is made from the local `episodes/` and `scripts/` alone. Every publish now compares the new feed with the live one before the first upload. If an episode is missing, or any of its fields is missing or smaller, it exits 1, uploads nothing and names the episode and the field. A file that is lost or cut off always shows in this way, unless the feed would say the same without the lost part. Episodes that `feed_max_episodes` drops, and a shorter remake that waits for its publication, are fine. A live feed that can't be read is a refusal; one that doesn't exist yet is not. For an intended change, such as a removed episode or a higher `tts.speed` (it shortens every duration), run `--publish-only --force` once.
+- **A `--force` remake that failed could stop the next day's episode.** The new script replaced the published one before its audio existed, and a remake that waited for its publish was compared with the live feed as if it were lost. Now the script and the audio of an episode change together, once both are complete; until then the new script waits as `scripts/<date>-<edition>.md.new`. `--force --script-only` leaves a finished episode alone in the same way. Every episode that waits for publication goes out with the next publish, whatever day it is from, may be shorter than its live version, and is then verified and recorded as published.
+- **`preview FILE` ignored its file when the settings came from `MORNING_SIGNAL_CONFIG`, when the prompts came from S3, and on weekends.** The file now wins everywhere.
 
 - **A failed publish was never retried, and the watchdog could not see a stale feed** (alpha-engine-config-I12901, audit 2026-10-30 PROD-05). `save_metadata` wrote `audio_file` before `publish_to_s3` ran, and the front-door dedup treated any metadata with audio as a finished episode. A publish that failed once was therefore skipped by every later run. Episode metadata now records generation (`published_at: null`) separately from delivery. The delivery checkpoint is set only after `verify_publication` confirms that the published `feed.xml` carries an item for that date and edition and that its enclosure object exists and is non-empty. An episode that was generated but never verified resumes publication from its existing MP3 on the next ordinary run, with no script or TTS call. That covers failures at MP3 upload, at feed upload and at verification. `--no-publish`, `--script-only` and `--publish-only` keep their meaning: `--publish-only` also checkpoints a pending episode once verified. Metadata writes are atomic. Metadata written before this change, with no `published_at` key, counts as published. The watchdog now also runs `check_feed_delivers`, so a fresh MP3 behind a missing, malformed or old feed exits 1.
 

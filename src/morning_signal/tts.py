@@ -14,6 +14,7 @@ import re
 import subprocess
 from pathlib import Path
 
+import imageio_ffmpeg
 from krepis.http_retry import (
     call_with_retry,
     is_transient_boto_error,
@@ -263,7 +264,7 @@ def _adjust_speed(path: Path, speed: float, *, attempts: int = 3) -> None:
     """
     log.info(f"Adjusting speed to {speed}x...")
     tmp = path.with_suffix(".tmp.mp3")
-    cmd = ["ffmpeg", "-y", "-i", str(path), "-filter:a", f"atempo={speed}", "-vn", str(tmp)]
+    cmd = [imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-i", str(path), "-filter:a", f"atempo={speed}", "-vn", str(tmp)]
 
     def _run_ffmpeg() -> None:
         try:

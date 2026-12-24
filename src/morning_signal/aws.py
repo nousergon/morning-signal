@@ -1,8 +1,10 @@
 """AWS session management + SSM + S3 bootstrap loading.
 
-Two production-mode hooks:
+Three production-mode hooks:
 - `MORNING_SIGNAL_RUNNER_ROLE_ARN`: assume that role at startup, route all
   subsequent boto3 clients through the assumed-role session.
+- `MORNING_SIGNAL_CONFIG`: with it, `MORNING_SIGNAL_USE_SSM=1` fetches only the
+  secrets; config and prompts are in the file it names (see `config.py`).
 - `MORNING_SIGNAL_USE_SSM=1`: fetch config + Anthropic key from SSM Parameter
   Store under `/morning-signal/*`, then fetch the prompt files from S3 under
   `s3://{s3_bucket}/{prompts_s3_prefix}*` using the bucket + prefix declared
@@ -66,36 +68,8 @@ def _load_runner_session():
     )
 
 
-def _maybe_load_from_ssm() -> None:
-    """If MORNING_SIGNAL_USE_SSM=1, fetch config + prompt + key + Telegram
-    creds from SSM and rewrite the paths in `morning_signal.config` to
-    point at the tmpdir copies.
-    """
-    if os.environ.get("MORNING_SIGNAL_USE_SSM") != "1":
-        return
-
-    ssm_region = os.environ.get("MORNING_SIGNAL_SSM_REGION", "us-east-1")
-    ssm = _aws_client("ssm", region_name=ssm_region)
-
-    def fetch(name: str) -> str:
-        return ssm.get_parameter(Name=name, WithDecryption=True)["Parameter"]["Value"]
-
-    def fetch_optional(name: str) -> Optional[str]:
-        """SSM fetch that tolerates ParameterNotFound — for params that
-        are optional per-install (Telegram creds when notifications
-        aren't enabled, etc.)."""
-        try:
-            return fetch(name)
-        except Exception as e:
-            cls = type(e).__name__
-            if cls == "ParameterNotFound" or "ParameterNotFound" in str(e):
-                log.info(f"SSM: optional param {name!r} not found, skipping")
-                return None
-            raise
-
-    tmpdir = Path(tempfile.mkdtemp(prefix="morning-signal-"))
-    tmpdir.chmod(0o700)
-
+def _load_config_and_prompts(fetch, tmpdir: Path, ssm_region: str) -> None:
+    """Fetch config from SSM and the prompts from S3 into ``tmpdir``."""
     # Config-yaml lives in SSM (small, structured, fits comfortably).
     config_path = tmpdir / "config.yaml"
     config_path.write_text(fetch("/morning-signal/config-yaml"))
@@ -165,6 +139,42 @@ def _maybe_load_from_ssm() -> None:
             "weekday prompt until ``./sync.sh`` is run"
         )
         _config.PROMPT_WEEKEND_FILE = prompt_path
+
+
+def _maybe_load_from_ssm() -> None:
+    """If MORNING_SIGNAL_USE_SSM=1, fetch config + prompt + key + Telegram
+    creds from SSM and rewrite the paths in `morning_signal.config` to
+    point at the tmpdir copies.
+    """
+    if os.environ.get("MORNING_SIGNAL_USE_SSM") != "1":
+        return
+
+    ssm_region = os.environ.get("MORNING_SIGNAL_SSM_REGION", "us-east-1")
+    ssm = _aws_client("ssm", region_name=ssm_region)
+
+    def fetch(name: str) -> str:
+        return ssm.get_parameter(Name=name, WithDecryption=True)["Parameter"]["Value"]
+
+    def fetch_optional(name: str) -> Optional[str]:
+        """SSM fetch that tolerates ParameterNotFound — for params that
+        are optional per-install (Telegram creds when notifications
+        aren't enabled, etc.)."""
+        try:
+            return fetch(name)
+        except Exception as e:
+            cls = type(e).__name__
+            if cls == "ParameterNotFound" or "ParameterNotFound" in str(e):
+                log.info(f"SSM: optional param {name!r} not found, skipping")
+                return None
+            raise
+
+    tmpdir = Path(tempfile.mkdtemp(prefix="morning-signal-"))
+    tmpdir.chmod(0o700)
+
+    # A deployer that installs the settings with the release has already
+    # placed them and the prompts; only the secrets are fetched then.
+    if not os.environ.get(_config.CONFIG_ENV_VAR):
+        _load_config_and_prompts(fetch, tmpdir, ssm_region)
 
     # Anthropic key — OPTIONAL as of 2026-08-29 (Brian ruling: "we shouldn't
     # be using the anthropic api at all" — the direct-Anthropic API budget is
@@ -262,7 +272,7 @@ def _maybe_load_from_ssm() -> None:
             log.info("SSM: GCP TTS key materialized for Chirp3 HD engine")
 
     log.info(
-        f"SSM: loaded config + prompt + Anthropic key "
+        f"SSM: loaded {'secrets' if os.environ.get(_config.CONFIG_ENV_VAR) else 'config + prompt + secrets'} "
         f"({'+ Telegram creds ' if os.environ.get('FLOW_DOCTOR_TELEGRAM_BOT_TOKEN') else ''}"
         f"tmpdir={tmpdir})"
     )

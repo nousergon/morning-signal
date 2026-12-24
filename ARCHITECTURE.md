@@ -35,6 +35,7 @@ Step 2 is a single Claude call (`claude.generate_script`) with `web_search`, dri
 | `aws.py` | 215 | AWS session + the production bootstrap (AssumeRole, load config/secrets from SSM, prompts from S3, materialize GCP key). The local path skips all of this. |
 | `feed.py` | 171 | Builds the Apple/iTunes-compatible RSS feed from episode metadata. |
 | `publish.py` | 70 | Uploads MP3s + artwork + `feed.xml` to S3. |
+| `archive.py` | 127 | The bucket's `archive/` is the home of every published episode's script and metadata, one file each. A publishing run first makes the machine equal to it. |
 | `notify.py` | 175 | Telegram notification (via `flow-doctor`); `doctor.guard()` wraps the run and reports any uncaught exception (fail-loud). |
 | `cli.py` | 301 | Typer CLI (`generate` / `preview` / `subscribe` / `version` / `init`). |
 | `cost_telemetry.py` | 66 | Per-edition Anthropic cost JSONL. |

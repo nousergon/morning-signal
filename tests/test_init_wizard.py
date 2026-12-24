@@ -95,6 +95,7 @@ def test_step_create_bucket_fresh(aws_env):
     s3 = boto3.client("s3", region_name="us-west-2")
     policy = json.loads(s3.get_bucket_policy(Bucket="test-bucket-fresh")["Policy"])
     assert policy["Statement"][0]["Action"] == "s3:GetObject"
+    assert [arn.partition("/")[2] for arn in policy["Statement"][0]["Resource"]] == ["episodes/*", "feed.xml", "artwork.*"]
 
 
 @mock_aws
