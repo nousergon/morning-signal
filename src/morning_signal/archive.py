@@ -17,7 +17,6 @@ from pathlib import Path
 from morning_signal import config as _config
 from morning_signal.aws import _aws_client
 from morning_signal.feed import shown_episodes
-from morning_signal.watchdog import _is_missing
 
 log = logging.getLogger("morning-signal")
 
@@ -28,11 +27,10 @@ def _place(config: dict) -> tuple[object, str, str]:
     return client, config["s3_bucket"], f"{prefix}/" if prefix else ""
 
 
-def _have(s3, bucket: str, prefix: str) -> dict[str, tuple[str, str]]:
-    """Episode: key and checksum of what the archive has of it."""
-    pages = s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=f"{prefix}archive/")
-    return {Path(o["Key"]).stem: (o["Key"], o["ETag"].strip('"')) for page in pages for o in page.get("Contents", [])
-            if o["Key"].endswith(".json")}
+def _have(s3, bucket: str, folder: str, suffix: str) -> dict[str, dict]:
+    """Episode: what the bucket's list says of its file in this folder."""
+    pages = s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=folder)
+    return {Path(o["Key"]).stem: o for page in pages for o in page.get("Contents", []) if o["Key"].endswith(suffix)}
 
 
 def _script(stem: str) -> str:
@@ -72,7 +70,8 @@ def _write(path: Path, text: str) -> None:
 def restore(config: dict) -> None:
     """Make this machine's published episodes equal to the archive's."""
     s3, bucket, prefix = _place(config)
-    for stem, (key, etag) in _have(s3, bucket, prefix).items():
+    for stem, listed in _have(s3, bucket, f"{prefix}archive/", ".json").items():
+        key, etag = listed["Key"], listed["ETag"].strip('"')
         path = _config.EPISODES_DIR / f"{stem}.json"
         local = _local(path)
         if local and hashlib.md5(_body(local), usedforsecurity=False).hexdigest() == etag:
@@ -91,21 +90,21 @@ def restore(config: dict) -> None:
         log.info(f"  <- s3://{bucket}/{key}")
         if _take(local)[0] != take[0]:
             path.with_suffix(".mp3").unlink(missing_ok=True)  # of another take: fetched below
+        shown = _config.SCRIPTS_DIR / f"{stem}.md"
         if script:
-            _write(_config.SCRIPTS_DIR / f"{stem}.md", script)
-        _write(path, json.dumps({k: v for k, v in kept.items() if k != "script"}, indent=2))
-    # The feed names the size of the audio.
-    for metadata in shown_episodes(config, _config.EPISODES_DIR)[0]:
-        audio = metadata.with_suffix(".mp3")
-        if audio.exists() or not _take(_local(metadata))[1]:  # the bucket's audio is of a published take
-            continue
-        part = audio.with_name(f".{audio.name}.tmp")
-        try:
-            s3.download_file(bucket, f"{prefix}episodes/{audio.name}", str(part))
-        except Exception as exc:  # noqa: BLE001 — never published: the feed check names what readers would lose
-            if not _is_missing(exc):
-                raise
+            _write(shown, script)
         else:
+            shown.unlink(missing_ok=True)  # taken back in the archive
+        _write(path, json.dumps({k: v for k, v in kept.items() if k != "script"}, indent=2))
+    # The feed names the size of the audio, so a copy of another size is a damaged one.
+    audios = _have(s3, bucket, f"{prefix}episodes/", ".mp3")
+    for metadata in shown_episodes(config, _config.EPISODES_DIR)[0]:
+        audio, listed = metadata.with_suffix(".mp3"), audios.get(metadata.stem)
+        if not listed or not _take(_local(metadata))[1]:  # the bucket's audio is of a published take
+            continue
+        if not audio.exists() or audio.stat().st_size != listed["Size"]:
+            part = audio.with_name(f".{audio.name}.tmp")
+            s3.download_file(bucket, listed["Key"], str(part))
             os.replace(part, audio)
 
 
@@ -119,7 +118,8 @@ def keep(config: dict, stem: str, meta: dict) -> None:
 
 def keep_rest(config: dict) -> None:
     """Archive the published episodes that the archive lacks: those from before it existed."""
-    have = _have(*_place(config))
+    s3, bucket, prefix = _place(config)
+    have = _have(s3, bucket, f"{prefix}archive/", ".json")
     for path in _config.EPISODES_DIR.glob("*.json"):
         episode = _local(path)
         if episode and path.stem not in have and _take(episode)[1]:
