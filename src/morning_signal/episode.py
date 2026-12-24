@@ -170,13 +170,14 @@ def _existing_episode(date_str: str, edition: str) -> bool:
     return _episode_state(date_str, edition) == "published"
 
 
-def mark_published(date_str: str, edition: str, enclosure_url: str) -> None:
-    """Set the delivery checkpoint, after verification only."""
+def mark_published(config: dict, date_str: str, edition: str, enclosure_url: str) -> None:
+    """Set the delivery checkpoint, after verification only: in the archive first, then here."""
     meta = _read_meta(date_str, edition)
     if meta is None:
         return
     meta["published_at"] = datetime.now(timezone.utc).isoformat()
     meta["published_enclosure"] = enclosure_url
+    _archive.keep(config, _episode_stem(date_str, edition), meta)
     _write_meta(_meta_path(date_str, edition), meta)
 
 
@@ -476,7 +477,6 @@ def main():
         log.info(f"Episode {args.date}-{args.edition} already exists; skipping (use --force to regenerate).")
         if not (args.script_only or args.no_publish):
             verify_publication(config, args.date, args.edition)  # the feed may have lost it since
-            _archive.keep(config)  # or the last run could not
         return
     resume = state == "generated"
     if resume and (args.script_only or args.no_publish):
@@ -537,6 +537,7 @@ def main():
                 # All that wait, not only this run's: a remake whose publish failed
                 # may be shorter than its live version, and must not stop later days.
                 own = (args.date, args.edition)
+                _archive.restore(config)  # another machine may have published while this one worked
                 waiting = _waiting_episodes(config, *own)
                 publish_to_s3(
                     config, fresh_uploads={f"{_episode_stem(*e)}.mp3" for e in waiting},
@@ -549,10 +550,10 @@ def main():
                 # makes the same promise for an episode it did not make.
                 progress.update(phase, description="[bold blue]Verifying feed delivery")
                 for episode in waiting:
-                    mark_published(*episode, verify_publication(config, *episode))
+                    mark_published(config, *episode, verify_publication(config, *episode))
                 if args.publish_only and own not in waiting and not _is_day_off(config, *own):
                     verify_publication(config, *own)
-                _archive.keep(config)
+                _archive.keep_rest(config)
 
             progress.update(phase, description="[bold green]Done", completed=1)
 

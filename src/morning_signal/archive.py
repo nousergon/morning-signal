@@ -1,7 +1,9 @@
-"""The bucket's ``archive/``: every script and every metadata file, which no reader of the feed needs.
+"""The bucket's ``archive/``: the home of every published episode's script and metadata.
 
-The feed is made from them, and they were on one machine only. So a new or half-copied data folder fills
-itself from the bucket at the start of the next publishing run.
+The feed is made from them, and they were on one machine only. ``archive/<episode>.json`` holds both, so
+that no reader ever sees half an episode. The local ``episodes/`` and ``scripts/`` are a working copy:
+each publishing run makes them equal to the archive, except for a take that was made later and still
+waits for its publication.
 """
 
 from __future__ import annotations
@@ -26,79 +28,85 @@ def _place(config: dict) -> tuple[object, str, str]:
     return client, config["s3_bucket"], f"{prefix}/" if prefix else ""
 
 
-def _digest(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+def _have(s3, bucket: str, prefix: str) -> dict[str, tuple[str, str]]:
+    """Episode: key and checksum of what the archive has of it."""
+    pages = s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=f"{prefix}archive/")
+    return {Path(o["Key"]).stem: (o["Key"], o["ETag"].strip('"')) for page in pages for o in page.get("Contents", [])
+            if o["Key"].endswith(".json")}
 
 
-def _sync(config: dict, upload: bool) -> None:
-    """Make the machine and the archive agree, file by file, as optimistic locking does it.
-
-    ``.archive-seen`` holds what both last agreed on: the archive's ETag and the local checksum. So a file
-    changed on one side only is copied to the other, and an older machine never writes over a newer
-    archive. Changed on both sides: a person must choose. Scripts first: the metadata file is what makes
-    an episode exist.
-    """
-    s3, bucket, prefix = _place(config)
-    note = _config.EPISODES_DIR / ".archive-seen"
-    seen = json.loads(note.read_text()) if note.exists() else {}
-
-    def agreed(key: str, etag: str, path: Path) -> None:
-        seen[key] = [etag, _digest(path)]
-        part = note.with_name(f"{note.name}.tmp")
-        part.write_text(json.dumps(seen, indent=0))
-        os.replace(part, note)
-
-    for folder, suffix in ((_config.SCRIPTS_DIR, ".md"), (_config.EPISODES_DIR, ".json")):
-        place = f"{prefix}archive/{folder.name}/"
-        pages = s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=place)
-        have = {o["Key"]: o["ETag"] for page in pages for o in page.get("Contents", []) if o["Key"].endswith(suffix)}
-        for key, etag in have.items():
-            path = folder / key.removeprefix(place)
-            old_etag, old_digest = seen.get(key, (None, None))
-            if path.exists() and etag == old_etag:
-                continue
-            part = _fetch(s3, bucket, key, path)
-            if path.exists() and _digest(path) not in (old_digest, _digest(part)):
-                part.unlink()
-                raise RuntimeError(
-                    f"{path} was changed here, and by another machine in the archive. To take the archive's, delete it here."
-                )
-            if suffix == ".json" and path.exists() and _digest(path) != _digest(part):
-                path.with_suffix(".mp3").unlink(missing_ok=True)  # another take: its audio is fetched again
-            os.replace(part, path)
-            agreed(key, etag, path)
-        for path in sorted(folder.glob(f"[!.]*{suffix}")) if upload else ():
-            key = f"{place}{path.name}"
-            if key not in have or _digest(path) != seen[key][1]:
-                etag = s3.put_object(Bucket=bucket, Key=key, Body=path.read_bytes())["ETag"]
-                agreed(key, etag, path)
-                log.info(f"  -> s3://{bucket}/{key}")
+def _local(path: Path) -> dict | None:
+    """The episode as this machine has it, or None: no file, a damaged one, or no episode."""
+    try:
+        meta = json.loads(path.read_text())
+        script = (_config.SCRIPTS_DIR / f"{path.stem}.md").read_text()
+    except (OSError, ValueError):
+        return None
+    return {**meta, "script": script} if isinstance(meta, dict) and meta.get("audio_file") and script else None
 
 
-def _fetch(s3, bucket: str, key: str, path: Path) -> Path:
-    """The whole file beside its place, so that a cut-off download is never taken for it."""
+def _body(episode: dict) -> bytes:
+    return json.dumps(episode, indent=2).encode()
+
+
+def _take(episode: dict | None) -> tuple[str, bool]:
+    """Orders the takes of one episode: a later one is newer, and published is newer than waiting."""
+    if not episode:
+        return "", False
+    return episode.get("generated_at") or "", "published_at" not in episode or bool(episode["published_at"])
+
+
+def _write(path: Path, text: str) -> None:
+    """Whole or not at all."""
     part = path.with_name(f".{path.name}.tmp")
-    s3.download_file(bucket, key, str(part))
-    log.info(f"  <- s3://{bucket}/{key}")
-    return part
+    part.write_text(text)
+    os.replace(part, path)
 
 
 def restore(config: dict) -> None:
-    """Fetch what this machine lacks or has in an older version."""
-    _sync(config, upload=False)
+    """Make this machine's published episodes equal to the archive's."""
     s3, bucket, prefix = _place(config)
+    for stem, (key, etag) in _have(s3, bucket, prefix).items():
+        path = _config.EPISODES_DIR / f"{stem}.json"
+        local = _local(path)
+        if local and hashlib.md5(_body(local), usedforsecurity=False).hexdigest() == etag:
+            continue
+        kept = json.loads(s3.get_object(Bucket=bucket, Key=key)["Body"].read())
+        if local == kept or _take(local) > _take(kept):
+            continue
+        log.info(f"  <- s3://{bucket}/{key}")
+        if _take(local)[0] != _take(kept)[0]:
+            path.with_suffix(".mp3").unlink(missing_ok=True)  # of another take: fetched below
+        _write(_config.SCRIPTS_DIR / f"{stem}.md", kept.pop("script"))
+        _write(path, json.dumps(kept, indent=2))
     # The feed names the size of the audio.
     for metadata in shown_episodes(config, _config.EPISODES_DIR)[0]:
         audio = metadata.with_suffix(".mp3")
         if audio.exists():
             continue
+        part = audio.with_name(f".{audio.name}.tmp")
         try:
-            os.replace(_fetch(s3, bucket, f"{prefix}episodes/{audio.name}", audio), audio)
+            s3.download_file(bucket, f"{prefix}episodes/{audio.name}", str(part))
         except Exception as exc:  # noqa: BLE001 — never published: the feed check names what readers would lose
             if not _is_missing(exc):
                 raise
+        else:
+            os.replace(part, audio)
 
 
-def keep(config: dict) -> None:
-    """Upload each script and metadata file that the archive lacks or has in an older version."""
-    _sync(config, upload=True)
+def keep(config: dict, stem: str, meta: dict) -> None:
+    """Archive one episode that was just published, before this machine calls it so: a failed upload
+    leaves it waiting, and the next run repeats it."""
+    s3, bucket, prefix = _place(config)
+    episode = {**meta, "script": (_config.SCRIPTS_DIR / f"{stem}.md").read_text()}
+    s3.put_object(Bucket=bucket, Key=f"{prefix}archive/{stem}.json", Body=_body(episode))
+
+
+def keep_rest(config: dict) -> None:
+    """Archive the published episodes that the archive lacks: those from before it existed."""
+    have = _have(*_place(config))
+    for path in _config.EPISODES_DIR.glob("*.json"):
+        episode = _local(path)
+        if episode and path.stem not in have and _take(episode)[1]:
+            episode.pop("script")
+            keep(config, path.stem, episode)
