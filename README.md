@@ -171,7 +171,7 @@ morning-signal sends no messages. Its exit status and its log are what your sche
 |---|---|
 | 0 | The run finished and there is nothing to look at. |
 | 1, or any other | The run failed. The log ends with the reason, unless the host killed the run. |
-| 3 | The run finished, but look at the `ERROR` lines in the log: a short script, a search topic that was not covered, a fallback model, or a schedule that could not be read. |
+| 3 | The run finished, but look at the `ERROR` lines in the log: a short script, a search topic that was not covered, a primary model this host can't reach, or a schedule that could not be read. |
 
 With systemd, `OnFailure=` starts a unit of your choice on every status but 0. See [`infrastructure/README.md`](infrastructure/README.md), also for the watchdog that notices a run that never started.
 

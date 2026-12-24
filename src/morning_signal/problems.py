@@ -1,4 +1,4 @@
-"""What a person should look at although the episode came out.
+"""What a person should look at although the run finished.
 
 ``episode.main()`` exits with :data:`EXIT_PROBLEMS` when a finished run reported any. A run that
 failed raises instead.
@@ -10,7 +10,7 @@ import logging
 
 log = logging.getLogger("morning-signal")
 
-#: The episode is out, but look at the log.
+#: The run finished, but look at the log.
 EXIT_PROBLEMS = 3
 
 reported: list[str] = []
