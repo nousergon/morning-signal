@@ -79,7 +79,23 @@ def test_an_older_machine_takes_the_newer_take_and_a_damaged_file_is_replaced(en
         next(p for f in (_config.EPISODES_DIR, _config.SCRIPTS_DIR) for p in f.glob(name)).write_text("")
         _run(ge, monkeypatch)
         assert _files() == newer
+    (_config.EPISODES_DIR / f"{STEM}.mp3").write_bytes(b"new")  # cut off
+    _run(ge, monkeypatch, "--publish-only")
+    assert _files() == newer
     assert s3.get_object(Bucket=BUCKET, Key=f"archive/{STEM}.json")["Body"].read() == archived
+
+
+@mock_aws
+def test_show_notes_taken_back_in_the_archive_leave_the_feed(env, monkeypatch):  # noqa: F811
+    ge, _, _ = env
+    s3 = _bucket()
+    _run(ge, monkeypatch)
+    key = f"archive/{STEM}.json"
+    kept = json.loads(s3.get_object(Bucket=BUCKET, Key=key)["Body"].read())
+    s3.put_object(Bucket=BUCKET, Key=key, Body=json.dumps(kept | {"script": ""}).encode())
+    _run(ge, monkeypatch, "--publish-only")
+    assert "briefing." not in s3.get_object(Bucket=BUCKET, Key="feed.xml")["Body"].read().decode()
+    assert json.loads(s3.get_object(Bucket=BUCKET, Key=key)["Body"].read())["script"] == ""
 
 
 @mock_aws
