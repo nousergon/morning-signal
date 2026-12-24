@@ -88,11 +88,6 @@ def test_check_respects_prefix(aws_env):
     assert watchdog.check_episode_fresh(cfg, "2026-06-10", "am", max_age_hours=24)
 
 
-def test_send_alert_noop_when_notifications_disabled(config):
-    # notifications absent → make_doctor returns (None, None) → no-op, returns False.
-    assert watchdog.send_alert(config, "am", "msg") is False
-
-
 # ── CLI command (end-to-end via the typer runner) ─────────────────────────────
 
 

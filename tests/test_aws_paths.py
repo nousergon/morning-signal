@@ -324,73 +324,6 @@ def test_maybe_load_from_ssm_weekend_optional_falls_back_when_absent_from_s3(
 
 
 @mock_aws
-def test_maybe_load_from_ssm_loads_telegram_creds_when_present(
-    fresh_ge_module, aws_env, monkeypatch
-):
-    """Optional flow-doctor / Telegram params under /morning-signal/*
-    flow into env vars when present. Local env-var overrides win."""
-    monkeypatch.setenv("MORNING_SIGNAL_USE_SSM", "1")
-    monkeypatch.setenv("MORNING_SIGNAL_SSM_REGION", REGION_OTHER)
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    monkeypatch.delenv("FLOW_DOCTOR_TELEGRAM_BOT_TOKEN", raising=False)
-    monkeypatch.delenv("FLOW_DOCTOR_TELEGRAM_CHAT_ID", raising=False)
-
-    _seed_ssm_and_s3(extra_ssm_params={
-        "/morning-signal/flow-doctor-telegram-bot-token": "9999:fake-token",
-        "/morning-signal/flow-doctor-telegram-chat-id": "8606899594",
-    })
-
-    fresh_ge_module._maybe_load_from_ssm()
-
-    assert os.environ["FLOW_DOCTOR_TELEGRAM_BOT_TOKEN"] == "9999:fake-token"
-    assert os.environ["FLOW_DOCTOR_TELEGRAM_CHAT_ID"] == "8606899594"
-
-
-@mock_aws
-def test_maybe_load_from_ssm_tolerates_missing_telegram_params(
-    fresh_ge_module, aws_env, monkeypatch
-):
-    """Installs that haven't created the Telegram SSM params yet must
-    still boot — the Telegram fetch is optional per-param."""
-    monkeypatch.setenv("MORNING_SIGNAL_USE_SSM", "1")
-    monkeypatch.setenv("MORNING_SIGNAL_SSM_REGION", REGION_OTHER)
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    monkeypatch.delenv("FLOW_DOCTOR_TELEGRAM_BOT_TOKEN", raising=False)
-    monkeypatch.delenv("FLOW_DOCTOR_TELEGRAM_CHAT_ID", raising=False)
-
-    _seed_ssm_and_s3()  # no telegram params
-
-    # Must NOT raise on the missing Telegram params.
-    fresh_ge_module._maybe_load_from_ssm()
-    assert "FLOW_DOCTOR_TELEGRAM_BOT_TOKEN" not in os.environ
-
-
-@mock_aws
-def test_maybe_load_from_ssm_respects_local_env_override(
-    fresh_ge_module, aws_env, monkeypatch
-):
-    """If FLOW_DOCTOR_TELEGRAM_BOT_TOKEN is already set in the env (a
-    .env file, a one-off shell export), SSM doesn't clobber it. Same
-    contract as ANTHROPIC_API_KEY."""
-    monkeypatch.setenv("MORNING_SIGNAL_USE_SSM", "1")
-    monkeypatch.setenv("MORNING_SIGNAL_SSM_REGION", REGION_OTHER)
-    monkeypatch.setenv("FLOW_DOCTOR_TELEGRAM_BOT_TOKEN", "local-override-token")
-    monkeypatch.delenv("FLOW_DOCTOR_TELEGRAM_CHAT_ID", raising=False)
-
-    _seed_ssm_and_s3(extra_ssm_params={
-        "/morning-signal/flow-doctor-telegram-bot-token": "ssm-token",
-        "/morning-signal/flow-doctor-telegram-chat-id": "8606899594",
-    })
-
-    fresh_ge_module._maybe_load_from_ssm()
-
-    # Local-env override preserved.
-    assert os.environ["FLOW_DOCTOR_TELEGRAM_BOT_TOKEN"] == "local-override-token"
-    # Chat id (not pre-set locally) was filled from SSM.
-    assert os.environ["FLOW_DOCTOR_TELEGRAM_CHAT_ID"] == "8606899594"
-
-
-@mock_aws
 def test_maybe_load_from_ssm_loads_openrouter_key_when_present(
     fresh_ge_module, aws_env, monkeypatch
 ):
@@ -526,14 +459,6 @@ def test_publish_to_s3_uploads_missing_back_catalog(
     s3 = boto3.client("s3", region_name=REGION_S3)
     keys = [o["Key"] for o in s3.list_objects_v2(Bucket="test-bucket").get("Contents", [])]
     assert "episodes/2026-04-13-am.mp3" in keys
-
-
-# SES-specific notifier tests retired in the 0.5.0rc3 Telegram cutover.
-# The notification transport is now flow-doctor's TelegramNotifier; its
-# behaviour (POST shape, target-id contract, never-raises semantics,
-# preflight) is covered in flow-doctor's own test suite. The morning-
-# signal layer's responsibility is the body-construction + main-loop
-# wiring, covered by tests/test_notify.py + tests/test_orchestration.py.
 
 
 @mock_aws

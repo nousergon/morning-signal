@@ -29,7 +29,7 @@ Scheduler (systemd timer / cron / launchd)
   ├─ 2. Call Claude with web search → script (one call, driven by your prompt)
   ├─ 3. Call TTS engine (Polly or Google Chirp3 HD) → synthesize speech, ffmpeg speed-adjust
   ├─ 4. Upload MP3 + regenerate RSS feed → S3
-  ├─ 5. Send success/failure notification (optional, via Telegram)
+  ├─ 5. End with an exit status that tells your scheduler how it went
   │
   └─ Episode appears in your podcast app within minutes
 ```
@@ -37,13 +37,13 @@ Scheduler (systemd timer / cron / launchd)
 Two production deployment styles are supported:
 
 - **Local CLI** (Mac/Linux dev) — reads `config.yaml`, `prompt.md`, and `.env` from disk. Schedule with cron or launchd.
-- **Cloud deploy** — runs on a long-lived EC2 instance under systemd, reads small structured config + secrets from AWS SSM Parameter Store and the (larger) prompt files from S3, and assumes a dedicated IAM role for TTS + S3 + SSM. Survives laptop sleep, supports DST-aware scheduling, and surfaces failures over Telegram.
+- **Cloud deploy** — runs on a long-lived EC2 instance under systemd, reads small structured config + secrets from AWS SSM Parameter Store and the (larger) prompt files from S3, and assumes a dedicated IAM role for TTS + S3 + SSM. Survives laptop sleep, supports DST-aware scheduling, and reports failures through systemd.
 
 ## Project structure
 
 ```
 morning-signal/
-├── src/morning_signal/    The engine — episode, claude, tts, feed, aws, publish, notify, cli, … (see ARCHITECTURE.md)
+├── src/morning_signal/    The engine — episode, claude, tts, feed, aws, publish, cli, … (see ARCHITECTURE.md)
 ├── generate_episode.py    Entry-point shim → morning_signal.cli (kept so existing systemd/launchd units keep working)
 ├── prompt.example.md      Example prompt — copy to prompt.md and customize
 ├── config.yaml.example    Configuration template — copy to config.yaml
@@ -119,10 +119,10 @@ The pipeline supports three environment-variable knobs that turn on production b
 
 - `MORNING_SIGNAL_RUNNER_ROLE_ARN=<role-arn>` — at startup, call `sts:AssumeRole` and use that role's credentials for all subsequent boto3 clients. Lets you keep secrets/perms scoped to a dedicated runtime identity instead of the host's instance profile.
 - `MORNING_SIGNAL_USE_SSM=1` — bootstrap config + secrets from SSM and prompts from S3:
-  - **From SSM Parameter Store** (small, structured, secret): `/morning-signal/config-yaml`, `/morning-signal/anthropic-api-key` (SecureString), and — when set — `/morning-signal/flow-doctor-telegram-bot-token`, `/morning-signal/flow-doctor-telegram-chat-id`, and `/morning-signal/gcp-tts-key` (the Google Chirp3 HD service-account JSON, materialized to a `0600` file and pointed at by `GOOGLE_APPLICATION_CREDENTIALS`). The Telegram + GCP params are optional — absent params are skipped.
+  - **From SSM Parameter Store** (small, structured, secret): `/morning-signal/config-yaml`, `/morning-signal/anthropic-api-key` (SecureString), and — when set — `/morning-signal/gcp-tts-key` (the Google Chirp3 HD service-account JSON, materialized to a `0600` file and pointed at by `GOOGLE_APPLICATION_CREDENTIALS`). The GCP param is optional — skipped when absent.
   - **From S3** (content whose size can exceed the SSM cap): `prompt.md` and `prompt_weekend.md`, fetched from `s3://{s3_bucket}/{prompts_s3_prefix}<file>` (the bucket comes from `config-yaml`; `prompts_s3_prefix` defaults to `prompts/`). The weekday prompt is required (boot fails loud if missing); the weekend prompt is optional (falls back to the weekday prompt). Prompts live in S3 rather than SSM because SSM Advanced-tier parameters cap at 8,192 chars and a customized prompt can exceed that.
   - Override the SSM region with `MORNING_SIGNAL_SSM_REGION` (default `us-east-1`).
-- `MORNING_SIGNAL_CONFIG=<file>` — read settings and prompts from this one YAML file: what `config.yaml` holds, plus `prompts: {weekday: ..., weekend: ...}`, but without `claude_model`, `min_web_searches`, `prompts_s3_prefix` and the two Telegram keys (`notifications.telegram_bot_token` and `telegram_chat_id`). The file must have `s3_bucket`, `base_url`, `podcast`, `tts`, `llm` and both prompts, and a key it doesn't know, or one of those five, is refused. The Telegram token and chat are secrets, so they come from the environment or SSM. For a host whose deployer installs the file with each release, so both are reviewed and rolled back with it. Combined with `MORNING_SIGNAL_USE_SSM=1`, only the secrets come from SSM. Check a file with `generate --dry-run`.
+- `MORNING_SIGNAL_CONFIG=<file>` — read settings and prompts from this one YAML file: what `config.yaml` holds, plus `prompts: {weekday: ..., weekend: ...}`, but without `claude_model`, `min_web_searches` and `prompts_s3_prefix`. The file must have `s3_bucket`, `base_url`, `podcast`, `tts`, `llm` and both prompts, and a key it doesn't know, or one of those three, is refused. For a host whose deployer installs the file with each release, so both are reviewed and rolled back with it. Combined with `MORNING_SIGNAL_USE_SSM=1`, only the secrets come from SSM. Check a file with `generate --dry-run`.
 
 If none is set, the script behaves as the local CLI — reads config + all prompts from disk, uses the default boto3 credential chain.
 
@@ -162,6 +162,18 @@ WantedBy=timers.target
 ```
 
 `Persistent=true` catches missed firings — e.g., if the host was rebooting at the calendar moment, the run fires when the host comes back up. `America/Los_Angeles` automatically tracks PDT/PST.
+
+### Hearing about a failure
+
+morning-signal sends no messages. Its exit status and its log are what your scheduler, or a service such as Healthchecks, reports:
+
+| Status of `generate` | Meaning |
+|---|---|
+| 0 | The run finished and there is nothing to look at. |
+| 1, or any other | The run failed. The log ends with the reason, unless the host killed the run. |
+| 3 | The run finished, but look at the `ERROR` lines in the log: a short script, a search topic that was not covered, a fallback model, or a schedule that could not be read. |
+
+With systemd, `OnFailure=` starts a unit of your choice on every status but 0. See [`infrastructure/README.md`](infrastructure/README.md), also for the watchdog that notices a run that never started.
 
 ## One edition per day
 
@@ -221,7 +233,6 @@ Edit freely:
 - Podcast title / description / category
 - `feed_max_episodes` — max episodes kept in the RSS feed
 - Generation-mode knobs — see below
-- Telegram notification creds (optional)
 - `skip_dates` — dates to skip entirely (travel/vacation): clean no-op for
   both editions, and the watchdog treats the absent episode as expected
 - `schedule` — optional add-on (default OFF): a per-date schedule manifest

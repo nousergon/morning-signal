@@ -1,19 +1,8 @@
 """Outcome-based freshness watchdog: verify today's episode actually landed in S3.
 
-The ``generate`` run can fail SILENTLY in ways the in-process flow-doctor
-``guard()`` cannot report. ``guard()`` only wraps the *run body* — but the
-failure modes that page nobody happen earlier or outside the process entirely:
-
-1. **Bootstrap failure** — ``_load_runner_session()`` (AssumeRole) and
-   ``_maybe_load_from_ssm()`` run BEFORE the Telegram creds are even loaded,
-   so a credentials/IAM failure there reports to no one. This exact class hit
-   production 2026-06-10: the dashboard box's instance role changed and the
-   ``sts:AssumeRole`` onto ``morning-signal-runner-role`` started returning
-   AccessDenied — the 5 AM run died at the first AWS call, silently.
-2. **The timer never fired** — a disabled/broken systemd unit produces no
-   process at all, so there is nothing to self-report.
-3. **The process was killed externally** — an OOM ``SIGKILL`` can't run a
-   handler.
+``generate`` ends with a non-zero status when it fails, but a timer that never
+fired (a disabled or broken unit, a host that was down) starts no process at
+all, so nothing ends and nobody is told.
 
 This watchdog closes that gap by checking the *deliverable* rather than the
 process: is today's episode object present + fresh in S3, AND does the
@@ -21,10 +10,7 @@ subscribed ``feed.xml`` carry it with a reachable, non-empty enclosure
 (:func:`check_feed_delivers`)? A fresh MP3 behind an old feed is not a
 delivered episode. It is deliberately
 independent of the generate run. Run it on a timer shortly after the generate
-slot and alert if the episode is missing or stale.
-
-Per ``feedback_no_silent_fails`` — the recording surface for a silent generate
-failure is this watchdog (+ its alert), not the generate process itself.
+slot: ``morning-signal watchdog`` exits 1 if the episode is missing or stale.
 """
 
 from __future__ import annotations
@@ -164,27 +150,3 @@ def check_feed_delivers(config: dict, date_str: str, edition: str) -> str:
     if int(head.get("ContentLength", 0)) <= 0:
         raise FeedUndelivered(f"feed enclosure s3://{bucket}/{ekey} is empty")
     return enclosure_url
-
-
-def send_alert(config: dict, edition: str, message: str) -> bool:
-    """Best-effort Telegram alert via the configured flow-doctor notifier.
-
-    Returns True if a message was sent. No-op (returns False) when
-    notifications are disabled or the Telegram creds aren't resolvable —
-    same posture as ``notify.make_doctor``. The box deployment does NOT rely
-    on this path (it alerts via ``krepis.alerts`` from an identity
-    independent of the runner role, so a runner-role failure still pages);
-    this exists so OSS self-hosters get an alert from ``--notify`` alone.
-    """
-    from morning_signal.notify import make_doctor
-
-    _, notifier = make_doctor(config, edition)
-    if notifier is None:
-        log.warning("watchdog: alert requested but Telegram notifier unavailable")
-        return False
-    target = notifier.send_raw(message)
-    if target:
-        log.info(f"watchdog: alert → {target}")
-        return True
-    log.warning("watchdog: alert send failed (see flow-doctor logs)")
-    return False

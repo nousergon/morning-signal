@@ -22,6 +22,7 @@ from moto import mock_aws
 from morning_signal import aws as _aws
 from morning_signal import claude as _claude
 from morning_signal import config as _config
+from morning_signal import problems
 from morning_signal import schedule_override as so
 
 pytestmark = pytest.mark.usefixtures("no_archive")
@@ -98,65 +99,37 @@ def test_disabled_returns_none_no_s3_call(monkeypatch):
 def test_missing_manifest_returns_none_without_alert(aws_env, monkeypatch):
     """An unseeded schedule is normal — INFO, no alert."""
     _seed(None)  # bucket exists, no manifest object
-    alerts: list[str] = []
-    monkeypatch.setattr(so, "_alert_schedule_failure", lambda c, e, m: alerts.append(m))
     assert so.load_schedule_override(_cfg(), "2026-07-04", "am") is None
-    assert alerts == []
+    assert problems.reported == []
 
 
 @mock_aws
 def test_read_error_fails_soft_and_alerts(aws_env, monkeypatch, caplog):
-    """Bucket doesn't exist → fail-soft (None) + WARN + alert."""
-    alerts: list[str] = []
-    monkeypatch.setattr(so, "_alert_schedule_failure", lambda c, e, m: alerts.append(m))
-    with caplog.at_level("WARNING"):
-        assert so.load_schedule_override(_cfg(), "2026-07-04", "am") is None
-    assert any("could not load manifest" in r.message for r in caplog.records)
-    assert len(alerts) == 1
-
-
-@mock_aws
-def test_alert_on_failure_false_suppresses_alert_keeps_warn(
-    aws_env, monkeypatch, caplog
-):
-    alerts: list[str] = []
-    monkeypatch.setattr(so, "_alert_schedule_failure", lambda c, e, m: alerts.append(m))
-    with caplog.at_level("WARNING"):
-        assert (
-            so.load_schedule_override(
-                _cfg(), "2026-07-04", "am", alert_on_failure=False
-            )
-            is None
-        )
-    assert any("could not load manifest" in r.message for r in caplog.records)
-    assert alerts == []
+    """Bucket doesn't exist → fail-soft (None) + a reported problem."""
+    assert so.load_schedule_override(_cfg(), "2026-07-04", "am") is None
+    assert len(problems.reported) == 1
+    assert "could not load manifest" in caplog.text
 
 
 @mock_aws
 def test_malformed_json_fails_soft_and_alerts(aws_env, monkeypatch):
     _seed("{not json")
-    alerts: list[str] = []
-    monkeypatch.setattr(so, "_alert_schedule_failure", lambda c, e, m: alerts.append(m))
     assert so.load_schedule_override(_cfg(), "2026-07-04", "am") is None
-    assert len(alerts) == 1
+    assert len(problems.reported) == 1
 
 
 @mock_aws
 def test_wrong_schema_version_fails_soft_and_alerts(aws_env, monkeypatch):
     _seed({"schema_version": 2, "entries": {}})
-    alerts: list[str] = []
-    monkeypatch.setattr(so, "_alert_schedule_failure", lambda c, e, m: alerts.append(m))
     assert so.load_schedule_override(_cfg(), "2026-07-04", "am") is None
-    assert len(alerts) == 1
-    assert "schema_version" in alerts[0]
+    assert len(problems.reported) == 1
+    assert "schema_version" in problems.reported[0]
 
 
 def test_enabled_without_bucket_fails_soft_and_alerts(monkeypatch):
-    alerts: list[str] = []
-    monkeypatch.setattr(so, "_alert_schedule_failure", lambda c, e, m: alerts.append(m))
     cfg = {"schedule": {"enabled": True}}  # no s3_bucket anywhere
     assert so.load_schedule_override(cfg, "2026-07-04", "am") is None
-    assert len(alerts) == 1
+    assert len(problems.reported) == 1
 
 
 # ── entry matching + normalization ───────────────────────────────────────────
@@ -361,7 +334,7 @@ CONFIG_TOPICS = [
 def gs_patched(monkeypatch):
     """Stub prompt/news/telemetry/trading-day/alert/marker surfaces around
     generate_script. Returns inspectable state."""
-    state = {"alerts": [], "applied": [], "weekend": False}
+    state = {"applied": [], "weekend": False}
     monkeypatch.setattr(_claude, "load_prompt", lambda weekend=False: "SYSTEM PROMPT")
     monkeypatch.setattr(_claude, "load_news_context", lambda config, run_date=None: "")
     monkeypatch.setattr(
@@ -377,11 +350,6 @@ def gs_patched(monkeypatch):
     # before consulting the patched anthropic.Anthropic seam.
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-real")
     monkeypatch.delenv(_claude.LLM_ENV_VAR, raising=False)
-    monkeypatch.setattr(
-        _claude, "_alert_degraded_coverage",
-        lambda config, edition, edition_label, date_str, unmet, n, budget:
-        state["alerts"].append(list(unmet)),
-    )
     monkeypatch.setattr(
         _claude, "record_applied",
         lambda config, date_str, edition, entry: state["applied"].append(
@@ -434,7 +402,7 @@ def test_generate_script_injects_override_and_suppresses_config_topics(
     assert "News Window" not in user_content
     # Opener instruction still LAST in the user message.
     assert user_content.rstrip().endswith("Welcome to Morning Signal.")
-    assert gs_patched["alerts"] == []
+    assert problems.reported == []
     assert gs_patched["applied"] == [("2026-07-04", "am", "override")]
     assert "quantum" in script.lower()
 
@@ -457,7 +425,7 @@ def test_generate_script_extend_keeps_config_topics_and_adds_guard(
     user_content = client.messages.payloads[0]["messages"][0]["content"]
     assert "SCHEDULED EXTRA SEGMENT" in user_content
     assert "News Window" in user_content  # regular generate-instruction kept
-    assert gs_patched["alerts"] == []
+    assert problems.reported == []
     assert gs_patched["applied"] == [("2026-07-04", "am", "extend")]
 
 
@@ -483,7 +451,7 @@ def test_generate_script_weekend_override_guard_enforced(monkeypatch, gs_patched
         "type": "tool", "name": "web_search",
     }
     assert "quantum" in script.lower()
-    assert gs_patched["alerts"] == []
+    assert problems.reported == []
     assert gs_patched["applied"] == [("2026-07-04", "am", "override")]
 
 
@@ -566,7 +534,7 @@ def test_episode_main_scheduled_skip_no_generation(_episode_env, monkeypatch):
     skip_entry = so._normalize_entry({"mode": "skip", "guidance": "travel"})
     monkeypatch.setattr(
         episode, "load_schedule_override",
-        lambda config, d, e, alert_on_failure=True: dict(skip_entry),
+        lambda config, d, e: dict(skip_entry),
     )
     monkeypatch.setattr(
         sys, "argv",
@@ -582,7 +550,7 @@ def test_episode_main_force_overrides_scheduled_skip(_episode_env, monkeypatch):
     skip_entry = so._normalize_entry({"mode": "skip"})
     monkeypatch.setattr(
         episode, "load_schedule_override",
-        lambda config, d, e, alert_on_failure=True: dict(skip_entry),
+        lambda config, d, e: dict(skip_entry),
     )
     monkeypatch.setattr(
         sys, "argv",
@@ -602,7 +570,7 @@ def test_episode_main_passes_override_entry_to_generate(_episode_env, monkeypatc
     entry = so._normalize_entry(dict(OVERRIDE_ENTRY))
     monkeypatch.setattr(
         episode, "load_schedule_override",
-        lambda config, d, e, alert_on_failure=True: dict(entry),
+        lambda config, d, e: dict(entry),
     )
     monkeypatch.setattr(
         sys, "argv",
@@ -647,7 +615,7 @@ def test_watchdog_exits_zero_on_scheduled_skip(_watchdog_env, monkeypatch):
     skip_entry = so._normalize_entry({"mode": "skip"})
     monkeypatch.setattr(
         so, "load_schedule_override",
-        lambda config, d, e, alert_on_failure=True: dict(skip_entry),
+        lambda config, d, e: dict(skip_entry),
     )
     result = CliRunner().invoke(app, ["watchdog"])
     assert result.exit_code == 0, result.output
@@ -662,7 +630,7 @@ def test_watchdog_still_checks_when_manifest_unreadable(_watchdog_env, monkeypat
 
     monkeypatch.setattr(
         so, "load_schedule_override",
-        lambda config, d, e, alert_on_failure=True: None,
+        lambda config, d, e: None,
     )
     # No AWS backing → the freshness check itself errors → exit != 0.
     result = CliRunner().invoke(app, ["watchdog"])
@@ -678,7 +646,7 @@ def test_watchdog_override_entry_does_not_suppress(_watchdog_env, monkeypatch):
     entry = so._normalize_entry(dict(OVERRIDE_ENTRY))
     monkeypatch.setattr(
         so, "load_schedule_override",
-        lambda config, d, e, alert_on_failure=True: dict(entry),
+        lambda config, d, e: dict(entry),
     )
     result = CliRunner().invoke(app, ["watchdog"])
     assert result.exit_code != 0

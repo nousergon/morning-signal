@@ -32,6 +32,7 @@ from krepis.llm_config import LLMConfigError, ModelSpec, parse_model_spec
 from krepis.trading_calendar import is_trading_day
 
 from morning_signal import config as _config
+from morning_signal import problems
 from morning_signal.aws import _aws_client
 from morning_signal.config import load_prompt
 from morning_signal.cost_telemetry import record_result_cost
@@ -392,7 +393,7 @@ def _resolve_router_group(spec: ModelSpec, config: dict) -> ModelSpec:
     Raises :exc:`RouterGroupUnresolvable` rather than degrading to anything.
     R20 is explicit that a failed resolution fails closed: falling through to a
     default endpoint or an ambient key spends real money on a route nobody
-    chose. The caller engages the configured fallback and alerts.
+    chose. The caller engages the configured fallback and reports it.
     """
     try:
         from krepis.router import resolve_group_spec
@@ -478,14 +479,15 @@ def _resolve_router_group(spec: ModelSpec, config: dict) -> ModelSpec:
         # reason. Resolution SUCCEEDED here — the episode will ship — so
         # nothing else on this path is going to say that the router edge was
         # not the thing that served it.
-        log.warning(
-            "DEGRADED: router group %r resolved to route %r (provider=%r "
-            "model=%r) rather than the authenticated edge. The edge's health "
-            "probe did not pass; this is the registry-derived degraded route "
-            "(model-router-policy §5.2), which is still the compelled path.",
-            spec.model, resolved_route, edge_spec.provider, edge_spec.model,
+        problems.report(
+            f"Running DEGRADED: router group {spec.model!r} was served on route "
+            f"{resolved_route!r}, not the authenticated router edge. The edge's "
+            f"health probe did not pass, so krepis resolved the registry-derived "
+            f"degraded route (model-router-policy §5.2). That is still the "
+            f"compelled path — provider={edge_spec.provider!r} "
+            f"model={edge_spec.model!r} — and the episode ships. This is not a "
+            f"per-episode fault: it recurs until the router edge is healthy."
         )
-        _alert_degraded_route(config, spec.model, resolved_route, edge_spec)
 
     log.info(
         "router group %r resolved to provider=%r model=%r route=%r",
@@ -603,48 +605,6 @@ EDITION_LABELS = {"am": "MORNING", "pm": "EVENING"}
 _LOAD_SCHEDULE = object()
 
 
-def _alert_degraded_coverage(
-    config: dict,
-    edition: str,
-    edition_label: str,
-    date_str: str,
-    unmet: list[str],
-    n_searches: int,
-    budget: int,
-) -> None:
-    """Fire a flow-doctor/Telegram alert for an episode that shipped with one
-    or more required search topics uncovered (see the degraded-coverage policy
-    in :func:`generate_script`).
-
-    Best-effort by construction: ``watchdog.send_alert`` already no-ops when
-    notifications are disabled / creds are missing, and we additionally guard
-    the whole call so an alerting bug can NEVER block the publish path. A
-    send failure is logged at WARNING (so it is still a recorded surface, not
-    a silent swallow) — the episode ships either way.
-    """
-    topics = "\n".join(f"  • {t}" for t in unmet)
-    message = (
-        f"⚠️ morning-signal {edition_label} edition for {date_str} "
-        f"PUBLISHED WITH DEGRADED COVERAGE.\n\n"
-        f"Required search topic(s) NOT covered by live web search "
-        f"(likely written from memory rather than today's news):\n"
-        f"{topics}\n\n"
-        f"Ran {n_searches} web search(es); budget web_search_max_uses={budget}.\n"
-        f"Triage: raise web_search_max_uses, revisit the segment prompt, or "
-        f"adjust the required_search_topics keyword matchers. The episode "
-        f"still shipped — fix forward."
-    )
-    try:
-        from morning_signal.watchdog import send_alert
-
-        send_alert(config, edition, message)
-    except Exception:  # noqa: BLE001 — alerting must never block publish
-        log.warning(
-            "DEGRADED COVERAGE alert failed to send (continuing to publish)",
-            exc_info=True,
-        )
-
-
 #: 4xx statuses that mean THIS DEPLOYMENT'S REQUEST could never be served —
 #: its credential, its endpoint, or the model name it addressed. An allowlist
 #: rather than "4xx minus the transient ones", because the 4xx range also
@@ -680,69 +640,6 @@ def _is_client_error_status(exc: BaseException) -> bool:
         m = _STATUS_IN_MESSAGE.search(str(exc))
         status = int(m.group(1)) if m else None
     return status in _DEPLOYMENT_CLASS_STATUSES
-
-
-#: Key under which the running edition is stamped into the config dict so that
-#: spec resolution — which happens below the level that knows the edition — can
-#: label its alerts correctly. Leading underscore because it is an in-process
-#: annotation, never a configured value; nothing reads it from SSM or YAML.
-_EDITION_KEY = "_edition"
-
-
-def _alerting_edition(config: dict) -> str:
-    """The edition an alert raised during spec resolution belongs to.
-
-    `send_alert` passes this to `notify.make_doctor`, which uses it to pick the
-    notification target — so a wrong value sends a PM-edition alert to the AM
-    flow. The first version of `_alert_degraded_route` hardcoded ``"am"``,
-    which is the same defect this session spent its length fixing elsewhere: a
-    label that does not track the thing it names.
-
-    Falls back to ``"am"`` only when the caller genuinely has no edition —
-    `scripts/oss_bakeoff.py` resolves a spec outside any episode. That path has
-    no fallback chain of its own, so it fails loudly rather than relying on
-    this alert.
-    """
-    return str(config.get(_EDITION_KEY) or "am")
-
-
-def _alert_degraded_route(
-    config: dict, group: str, route: str, spec: ModelSpec
-) -> None:
-    """Fire an alert for an episode served off the authenticated router edge.
-
-    ``model-router-policy`` §5.4: *every degraded-mode entry alerts, with the
-    reason.* Resolution SUCCEEDED on this path — the episode ships — so without
-    this nothing says the edge was not what served it, and a router that has
-    been unreachable for a week looks exactly like one that is working.
-
-    Best-effort by construction, same contract as
-    :func:`_alert_degraded_coverage`: ``send_alert`` already no-ops when
-    notifications are off, and the whole call is guarded so an alerting bug can
-    never block the publish path. A send failure is logged at WARNING — a
-    recorded surface, not a silent swallow.
-    """
-    message = (
-        f"⚠️ morning-signal is running DEGRADED: router group {group!r} was "
-        f"served on route {route!r}, not the authenticated router edge.\n\n"
-        f"The edge's health probe did not pass, so krepis resolved the "
-        f"registry-derived degraded route (model-router-policy §5.2). That is "
-        f"still the compelled path — provider={spec.provider!r} "
-        f"model={spec.model!r} — so nothing has left DLP scanning, and the "
-        f"episode ships.\n\n"
-        f"Triage: check litellm-proxy.service and the nginx router edge on the "
-        f"dashboard box. This is not a per-episode fault; it will keep firing "
-        f"until the edge is healthy."
-    )
-    try:
-        from morning_signal.watchdog import send_alert
-
-        send_alert(config, _alerting_edition(config), message)
-    except Exception:  # noqa: BLE001 — alerting must never block publish
-        log.warning(
-            "DEGRADED ROUTE alert failed to send (continuing to publish)",
-            exc_info=True,
-        )
 
 
 def _is_deployment_class_failure(exc: BaseException) -> bool:
@@ -799,91 +696,6 @@ def _is_deployment_class_failure(exc: BaseException) -> bool:
             return True
         cursor = cursor.__cause__ or cursor.__context__
     return False
-
-
-def _alert_primary_never_usable(
-    config: dict,
-    edition: str,
-    primary_spec: ModelSpec,
-    exc: BaseException,
-    *,
-    friendly_date: str,
-    edition_label: str,
-) -> None:
-    """Alert that the CONFIGURED primary spec is unusable in this deployment.
-
-    Same best-effort posture as :func:`_alert_degraded_coverage`: the episode
-    ships on the fallback either way, and an alerting bug must never be what
-    takes the podcast off the air. A send failure is logged at WARNING rather
-    than swallowed.
-    """
-    message = (
-        f"🚨 morning-signal {edition_label} edition for {friendly_date}: "
-        f"the CONFIGURED PRIMARY was never callable from this deployment.\n\n"
-        f"Spec: provider={primary_spec.provider!r} model={primary_spec.model!r}\n"
-        f"Error: {exc}\n\n"
-        f"This is a deployment defect, not a provider failure — it will "
-        f"recur on every run until the deployment changes, and every episode "
-        f"until then airs on the FALLBACK spec. The episode still shipped."
-    )
-    try:
-        from morning_signal.watchdog import send_alert
-
-        send_alert(config, edition, message)
-    except Exception:  # noqa: BLE001 — alerting must never block publish
-        log.warning(
-            "PRIMARY-UNUSABLE alert failed to send (continuing to publish)",
-            exc_info=True,
-        )
-
-
-def _alert_fallback_exhausted(
-    config: dict,
-    edition: str,
-    edition_label: str,
-    friendly_date: str,
-    primary_spec: ModelSpec,
-    exc: BaseException | None,
-) -> None:
-    """Alert that NO compelled route produced a script — no episode today.
-
-    `model-router-policy` §5.3: when no registry-derived route both resolves
-    and serves the caller's wire format, the consumer fails closed. Not
-    publishing is the CORRECT outcome here — publishing on a route outside
-    :data:`_COMPELLED_ROUTES` is the forbidden alternative this issue exists
-    to end. But a fail-closed episode with no alert is indistinguishable
-    from a cron job that silently stopped firing, so this is what tells a
-    human the difference between "the podcast is down" and "nothing ran".
-
-    Unlike :func:`_alert_primary_never_usable` and
-    :func:`_alert_degraded_route`, the episode does NOT ship after this — it
-    fires exactly once, from the branch that is about to raise. Same
-    best-effort posture as the other alerts: send failure is logged at
-    WARNING, never swallowed, and never allowed to mask the real exception.
-    """
-    message = (
-        f"🚨 morning-signal {edition_label} edition for {friendly_date}: "
-        f"NO EPISODE — every compelled route was exhausted.\n\n"
-        f"Configured primary: provider={primary_spec.provider!r} "
-        f"model={primary_spec.model!r}\n"
-        f"Last error: {exc}\n\n"
-        f"model-router-policy §5.3: failing closed here is correct — the "
-        f"forbidden alternative was publishing on a direct provider nobody "
-        f"chose. This means the authenticated router edge AND its "
-        f"registry-derived degraded route (§5.2) are both unavailable from "
-        f"this deployment. Triage: litellm-proxy.service and the egress "
-        f"proxy on the dashboard box; this will keep firing, with no "
-        f"episode, until one of them is healthy again."
-    )
-    try:
-        from morning_signal.watchdog import send_alert
-
-        send_alert(config, edition, message)
-    except Exception:  # noqa: BLE001 — alerting must never mask the raise
-        log.warning(
-            "FAIL-CLOSED alert failed to send (no episode either way)",
-            exc_info=True,
-        )
 
 
 def is_non_trading_day(date_str: str) -> bool:
@@ -1193,8 +1005,8 @@ def build_episode_request(
 
     # Optional per-date scheduled content override (config-gated, default
     # OFF — see schedule_override.py). Fail-soft by design: any schedule
-    # failure degrades to the regular episode (the loader WARNs + fires a
-    # Telegram alert; the pod itself always ships). ``override`` devotes
+    # failure degrades to the regular episode (the loader reports it; the
+    # pod itself always ships). ``override`` devotes
     # the whole episode to the scheduled deep-dive topic; ``extend`` adds
     # one extra segment on top of the regular lineup. ``skip`` is handled
     # upstream in episode.main (a self-loaded skip degrades to regular
@@ -1405,15 +1217,14 @@ def _attempt_episode(
         #      each. Adopt the recovered draft only if it covers strictly more.
         #      This actually FIXES the recurring political-segment drop (4th
         #      occurrence 2026-06-29) instead of only alerting on it.
-        #   2. PUBLISH + ALERT (degraded-coverage policy, 2026-06-26, Brian) — if
+        #   2. PUBLISH + REPORT (degraded-coverage policy, 2026-06-26, Brian) — if
         #      recovery is disabled or still can't cover the segment, an uncovered
         #      segment is a QUALITY defect, not grounds to withhold the whole
         #      episode: every OTHER segment is grounded, so a pod with one stale
-        #      segment beats no pod. WARN log + flow-doctor/Telegram alert naming
-        #      the uncovered topics, then publish. NOT a silent swallow (fail-loud
-        #      policy): (a) the swallowed mode is a segment likely written from
-        #      memory; (b) the episode still ships; (c) the surfaces are a WARN log
-        #      + a Telegram alert.
+        #      segment beats no pod. Report the uncovered topics, then publish.
+        #      NOT a silent swallow (fail-loud policy): (a) the swallowed mode is a segment likely written from
+        #      memory; (b) the episode still ships; (c) the surfaces are an
+        #      ERROR log + the exit status.
         #   3. HARD ABORT — operators who would rather skip than ship a stale
         #      segment (the 2026-06-16 digest-hallucination posture) set
         #      ``required_search_topics_fatal: true``; recovery still runs first,
@@ -1482,7 +1293,7 @@ def _attempt_episode(
                 except Exception:  # noqa: BLE001 — recovery must never block publish
                     log.warning(
                         "Recovery regeneration failed; keeping the original "
-                        "degraded draft and falling through to alert.",
+                        "degraded draft and going on to report it.",
                         exc_info=True,
                     )
 
@@ -1501,16 +1312,15 @@ def _attempt_episode(
                         f"for {date_str}-{edition} — aborting before publish"
                     )
                 budget = config.get("web_search_max_uses", 20)
-                log.warning(
-                    f"DEGRADED COVERAGE: {edition_label} edition for "
-                    f"{friendly_date} shipped without covering required topic(s): "
-                    f"{', '.join(unmet)} (budget web_search_max_uses={budget}). "
-                    f"Publishing anyway + alerting for async triage. Set "
+                problems.report(
+                    f"{edition_label} edition for {date_str} ships with DEGRADED "
+                    f"COVERAGE. Required search topic(s) not covered by live web "
+                    f"search (likely written from memory rather than today's "
+                    f"news): {', '.join(unmet)}. Ran {n_searches} web search(es); "
+                    f"budget web_search_max_uses={budget}. Triage: raise "
+                    f"web_search_max_uses, revisit the segment prompt, or adjust "
+                    f"the required_search_topics keyword matchers. Set "
                     f"required_search_topics_fatal=true to hard-abort instead."
-                )
-                _alert_degraded_coverage(
-                    config, effective_edition, edition_label, date_str,
-                    unmet, n_searches, budget,
                 )
 
     # The recovery pass may have swapped in a different draft; the floor applies
@@ -1549,7 +1359,7 @@ def _record_llm_decision(
     One JSON file per (date, edition), mirroring the existing
     ``{date}-{edition}.cost.jsonl``/``.searches.jsonl`` naming convention.
     Best-effort: a write failure is logged but never blocks publish, same
-    policy as :func:`_alert_degraded_coverage` and ``record_applied``.
+    policy as ``record_applied``.
 
     Also best-effort synced to S3 (``LLM_DECISION_S3_PREFIX``) so the
     console's Morning Signal Schedule page can show which model aired each
@@ -1662,9 +1472,7 @@ def generate_script(
     grounding-quality guarantee to a specific provider is exactly the
     pattern this issue exists to end, and direct-Anthropic is a $0 budget
     line regardless (2026-07-17 ruling). A compound failure of both
-    configured tiers now fails closed instead of getting a third attempt;
-    :func:`_alert_fallback_exhausted` is what tells a human the episode
-    didn't ship.
+    configured tiers now fails closed instead of getting a third attempt.
 
     Skipped when ``MORNING_SIGNAL_LLM`` pins an exact spec (the escape
     hatch means "run exactly this," not "with a hidden fallback"), and
@@ -1681,11 +1489,6 @@ def generate_script(
     # decision log still records what was asked for.
     primary_spec = declared_llm_spec(config)
     unresolvable_exc: Exception | None = None
-    # Spec resolution can alert (a degraded route, model-router-policy §5.4)
-    # and sits below the level that knows which edition is running, so the
-    # edition is stamped here rather than threaded through two signatures that
-    # have no other use for it.
-    config[_EDITION_KEY] = edition
     try:
         primary_spec = resolve_llm_spec(config)
     except RouterGroupUnresolvable as exc:
@@ -1711,9 +1514,8 @@ def generate_script(
     # `resolve_fallback_spec` now resolves `fallback_llm` through the same
     # router-group path (alpha-engine-config-I6980), so a total loss of the
     # router edge AND its registry-derived degraded route fails closed
-    # (§5.3) via `_alert_fallback_exhausted` below, instead of publishing on
-    # a route this repo chose. A total compelled-path loss means no episode
-    # — that is the correct, intended outcome of this change, not a gap.
+    # (§5.3) below, instead of publishing on a route this repo chose. A total
+    # compelled-path loss means no episode — that is the correct, intended outcome of this change, not a gap.
     fallback_eligible = (
         primary_spec.provider != "anthropic"
         and not os.environ.get(LLM_ENV_VAR)
@@ -1740,18 +1542,23 @@ def generate_script(
     fallback_outcome = None
 
     if not script and fallback_eligible:
-        if primary_failed_exc is not None:
+        if primary_failed_exc is not None and _is_deployment_class_failure(primary_failed_exc):
+            problems.report(
+                f"{edition_label} edition for {friendly_date}: the CONFIGURED "
+                f"PRIMARY was never callable from this deployment. Spec: "
+                f"provider={primary_spec.provider!r} model={primary_spec.model!r}. "
+                f"Error: {primary_failed_exc}. This is a deployment defect, not a "
+                f"provider failure — it will recur on every run until the "
+                f"deployment changes, and every episode until then airs on the "
+                f"FALLBACK spec."
+            )
+        elif primary_failed_exc is not None:
             log.error(
                 f"{edition_label} edition for {friendly_date}: primary "
                 f"provider={primary_spec.provider!r} model="
                 f"{primary_spec.model!r} aborted ({primary_failed_exc}) — "
                 f"falling back to the fallback spec."
             )
-            if _is_deployment_class_failure(primary_failed_exc):
-                _alert_primary_never_usable(
-                    config, edition, primary_spec, primary_failed_exc,
-                    friendly_date=friendly_date, edition_label=edition_label,
-                )
         else:
             log.error(
                 f"{edition_label} edition for {friendly_date}: primary "
@@ -1784,17 +1591,12 @@ def generate_script(
                 f"route to try. Failing closed (model-router-policy §5.3): "
                 f"no episode today."
             )
-            _alert_fallback_exhausted(
-                config, edition, edition_label, friendly_date, primary_spec,
-                primary_failed_exc,
-            )
 
     if not script and primary_failed_exc is not None:
         # Either not fallback-eligible (anthropic-only config, or
         # MORNING_SIGNAL_LLM pinned) — original hard-abort behavior — or the
-        # fallback tier was also exhausted, in which case
-        # `_alert_fallback_exhausted` already fired above. primary_failed_exc
-        # always holds the LAST tier's exception at this point.
+        # fallback tier was also exhausted. primary_failed_exc always holds
+        # the LAST tier's exception at this point.
         raise primary_failed_exc
 
     _record_llm_decision(

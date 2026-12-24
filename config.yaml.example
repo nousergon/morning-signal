@@ -62,7 +62,7 @@ skip_dates: []
 # block absent or enabled=false there is ZERO behavior change — no S3 read,
 # no new dependencies, no required objects. Even when enabled, a missing
 # manifest is a silent no-op; any schedule READ failure fails soft (the
-# regular episode ships) with a WARN log + Telegram alert. Manifest schema:
+# regular episode ships) and `generate` exits with 3. Manifest schema:
 # docs/schedule-schema.json (schema_version 1).
 # schedule:
 #   enabled: true
@@ -120,8 +120,8 @@ web_search_max_uses: 20
 # with the same check mark as a full episode (2026-09-21: ~200 words aired as a
 # 53-second episode). Below the floor the attempt is treated like the tool-call
 # and grounding guards: the fallback tier runs instead of the short script
-# airing, and a short episode that somehow publishes is flagged in the success
-# ping. Default 500 (~2:15 spoken): 2.5x the 09-21 outlier, 0.66x the lowest
+# airing, and after a short episode that somehow publishes `generate` exits
+# with 3. Default 500 (~2:15 spoken): 2.5x the 09-21 outlier, 0.66x the lowest
 # normal edition in the 30 days measured (~758 words). Either an int for every
 # edition, or a mapping keyed by edition (am / pm / weekend) with an optional
 # ``default``; 0 disables the floor for that edition. A malformed value falls
@@ -148,9 +148,9 @@ min_web_searches: 1
 # contain; if fewer than ``min_matches`` (default 1) searches hit a topic, the
 # topic is "uncovered". Default: none (no-op).
 #
-# When a topic is uncovered the DEFAULT is publish-anyway + alert: the episode
-# still ships (every other segment is grounded), and a flow-doctor/Telegram
-# notification names the uncovered topics for async triage. Set
+# When a topic is uncovered the DEFAULT is publish-anyway + report: the episode
+# still ships (every other segment is grounded), an ERROR log line names the
+# uncovered topics, and `generate` exits with 3. Set
 # ``required_search_topics_fatal: true`` to restore the legacy behaviour —
 # ABORT before publish — for deployments that would rather skip an edition than
 # ship one stale segment. (The global ``min_web_searches`` floor always hard-
@@ -220,28 +220,3 @@ news_context:
 # Max episodes to keep in the RSS feed (older episodes remain in S3 but
 # drop off the feed to keep it lightweight).
 feed_max_episodes: 90
-
-# ── Notifications (optional, via Telegram / flow-doctor) ───────────────────
-# When enabled, sends a one-line success ping after each successful run
-# and a failure ping with traceback on any uncaught exception, both
-# routed via flow-doctor's TelegramNotifier to a single bot + chat
-# (optional forum topic).
-#
-# Setup (two minutes):
-#   1. Message @BotFather → /newbot → save the bot token.
-#   2. Add the bot to your chat (or create a fresh group / supergroup).
-#   3. Send the bot a message, then look up the chat_id at
-#      https://api.telegram.org/bot<TOKEN>/getUpdates and read
-#      result[0].message.chat.id (negative integer for groups /
-#      supergroups / channels).
-#   4. Set FLOW_DOCTOR_TELEGRAM_BOT_TOKEN + FLOW_DOCTOR_TELEGRAM_CHAT_ID
-#      in the env, OR inline the values under telegram_* below.
-#
-# Forum supergroups: optional `telegram_message_thread_id` routes
-# notifications to a specific topic in the group — handy for fanning
-# am / pm / other-flow alerts through one chat without N bots.
-notifications:
-  enabled: false
-  telegram_bot_token: ""              # or set FLOW_DOCTOR_TELEGRAM_BOT_TOKEN in env
-  telegram_chat_id: ""                # or set FLOW_DOCTOR_TELEGRAM_CHAT_ID in env
-  telegram_message_thread_id: null    # optional: forum-topic routing

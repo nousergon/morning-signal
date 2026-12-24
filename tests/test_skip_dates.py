@@ -8,6 +8,7 @@ import pytest
 
 from morning_signal import aws as _aws
 from morning_signal import config as _config
+from morning_signal import problems
 from morning_signal.config import parse_skip_dates
 
 pytestmark = pytest.mark.usefixtures("no_archive")
@@ -161,11 +162,8 @@ def test_watchdog_still_checks_non_skip_date(_watchdog_env):
 # warning that now fires whenever both mechanisms are live at once.
 
 
-def test_warns_and_alerts_when_skip_dates_stale_alongside_schedule_manifest(
-    monkeypatch, tmp_path, caplog
-):
+def test_warns_and_alerts_when_skip_dates_stale_alongside_schedule_manifest(monkeypatch, tmp_path):
     from morning_signal import episode as _episode
-    from morning_signal import watchdog as _watchdog
 
     config = {
         "skip_dates": [SKIP_DATE],
@@ -182,24 +180,19 @@ def test_warns_and_alerts_when_skip_dates_stale_alongside_schedule_manifest(
         _episode, "generate_script", lambda *a, **k: pytest.fail("must not run")
     )
 
-    alerts: list[str] = []
-    monkeypatch.setattr(_watchdog, "send_alert", lambda c, e, m: alerts.append(m) or True)
-
     monkeypatch.setattr(
         sys, "argv", ["generate_episode.py", "--date", SKIP_DATE, "--edition", "am"]
     )
-    with caplog.at_level("WARNING"):
-        _episode.main()  # clean return: skip_dates still wins the guard below
+    with pytest.raises(SystemExit) as ended:
+        _episode.main()  # skip_dates still wins the guard below
 
-    assert any("skip_dates` is non-empty" in r.message for r in caplog.records)
-    assert len(alerts) == 1
-    assert "skip_dates" in alerts[0]
+    assert ended.value.code == 3
+    assert ["skip_dates` is non-empty" in p for p in problems.reported] == [True]
 
 
-def test_no_warning_when_schedule_manifest_disabled(monkeypatch, tmp_path, caplog):
+def test_no_warning_when_schedule_manifest_disabled(monkeypatch, tmp_path):
     """Same skip_dates list, but schedule.enabled absent — no cross-check noise."""
     from morning_signal import episode as _episode
-    from morning_signal import watchdog as _watchdog
 
     config = {
         "skip_dates": [SKIP_DATE],
@@ -215,14 +208,7 @@ def test_no_warning_when_schedule_manifest_disabled(monkeypatch, tmp_path, caplo
         _episode, "generate_script", lambda *a, **k: pytest.fail("must not run")
     )
 
-    alerts: list[str] = []
-    monkeypatch.setattr(_watchdog, "send_alert", lambda c, e, m: alerts.append(m) or True)
-
     monkeypatch.setattr(
         sys, "argv", ["generate_episode.py", "--date", SKIP_DATE, "--edition", "am"]
     )
-    with caplog.at_level("WARNING"):
-        _episode.main()
-
-    assert not any("skip_dates` is non-empty" in r.message for r in caplog.records)
-    assert alerts == []
+    _episode.main()  # no SystemExit

@@ -44,7 +44,7 @@ These are deliberately left for contributors — the maintainer runs the cloud p
 ## Style & requirements
 
 - **Tests:** any behavior change ships with a test. The suite must stay green and coverage must stay ≥ 80%.
-- **Fail loud:** the pipeline is wrapped so failures surface (and notify) — don't add silent `except: pass` swallows. If you must degrade, log a WARN and say why.
+- **Fail loud:** a failure ends the run with status 1 — don't add silent `except: pass` swallows. If you must degrade, call `problems.report` and say why; the run then ends with 3.
 - **Python:** target the supported matrix (3.9–3.12 today; 3.9 is on its way out — prefer 3.10+ idioms).
 - **No new heavy deps** without discussion. The default Polly path should keep working with zero optional extras.
 - The PR-affecting **live-API smoke** check makes one tiny real Anthropic call to catch payload-shape regressions; it auto-skips on forks without a key, so don't worry if it shows skipped on your PR.

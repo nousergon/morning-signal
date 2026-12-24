@@ -30,9 +30,9 @@ Failure posture is deliberately the OPPOSITE of ``news_context``'s
 fail-hard default: the schedule is enrichment, the pod is the product.
 Any schedule failure (unreadable manifest, bad JSON, wrong schema
 version) degrades to exactly the regular episode. That degrade is NOT a
-silent swallow — the recorded surfaces are (a) a WARNING log line, (b) a
-best-effort Telegram alert via ``watchdog.send_alert``, and (c) the
-absence of the ``schedule/applied/`` marker this module writes after a
+silent swallow — the recorded surfaces are (a) ``problems.report`` (an
+ERROR log line and the run's exit status) and (b) the absence of the
+``schedule/applied/`` marker this module writes after a
 successful injection (the console's ✅ badge never appears, so the
 operator sees the scheduled episode did not air as planned).
 
@@ -66,7 +66,7 @@ both sides as the cross-repo contract test::
     }
 
 Unknown fields are ignored (additive-forward); a ``schema_version``
-other than 1 makes the whole manifest unreadable (fail-soft + alert)
+other than 1 makes the whole manifest unreadable (fail-soft + report)
 rather than risking a half-understood schedule.
 """
 
@@ -78,6 +78,7 @@ import re
 from datetime import datetime, timezone
 
 from morning_signal import aws as _aws
+from morning_signal import problems
 
 log = logging.getLogger("morning-signal")
 
@@ -206,32 +207,6 @@ def _derive_keywords(topic: str) -> list[str]:
     return out
 
 
-def _alert_schedule_failure(config: dict, edition: str, msg: str) -> None:
-    """Fire a best-effort Telegram alert for a schedule read failure.
-
-    Mirrors ``claude._alert_degraded_coverage``: ``watchdog.send_alert``
-    already no-ops when notifications are disabled, and the whole call is
-    guarded so an alerting bug can never block the (regular) episode. A
-    send failure is logged at WARNING — still a recorded surface.
-    """
-    message = (
-        f"⚠️ morning-signal schedule override could not be read for the "
-        f"{edition} edition:\n{msg}\n\n"
-        f"REGULAR PROGRAMMING SHIPS INSTEAD — if a deep dive was scheduled "
-        f"for today it did NOT air. Check the schedule manifest and the "
-        f"console schedule page."
-    )
-    try:
-        from morning_signal.watchdog import send_alert
-
-        send_alert(config, edition, message)
-    except Exception:  # noqa: BLE001 — alerting must never block the episode
-        log.warning(
-            "schedule: failure alert could not be sent (episode continues)",
-            exc_info=True,
-        )
-
-
 def _normalize_entry(entry: dict) -> dict:
     """Fill an entry's defaults so downstream code needs no fallbacks."""
     mode = entry["mode"]
@@ -254,8 +229,6 @@ def load_schedule_override(
     config: dict,
     run_date: str,
     edition: str,
-    *,
-    alert_on_failure: bool = True,
 ) -> dict | None:
     """Load the schedule manifest and return today's normalized entry.
 
@@ -263,20 +236,14 @@ def load_schedule_override(
     default) — no S3 call, zero behavior change. When enabled:
 
     * missing manifest (``NoSuchKey``) → INFO + ``None`` — an unseeded
-      schedule is normal, not a failure; no alert.
-    * any other read / parse / schema failure → WARNING +
-      :func:`_alert_schedule_failure` + ``None`` — regular programming
-      ships (fail-soft; see module docstring for the recorded surfaces).
+      schedule is normal, not a failure; no report.
+    * any other read / parse / schema failure → ``problems.report`` +
+      ``None`` — regular programming ships (fail-soft; see module
+      docstring for the recorded surfaces).
     * manifest valid but no entry for ``run_date``, or the entry's
       ``editions`` (default ``["am"]``; ``["am","pm"]`` for skip)
       doesn't contain the LITERAL run ``edition`` arg → ``None``,
       silent.
-
-    ``alert_on_failure=False`` suppresses only the Telegram alert (the
-    WARN log stays) — used by callers that are themselves the alerting
-    layer (the watchdog) or that precede a second load that will alert
-    (the ``episode.main`` skip check), so one broken manifest doesn't
-    page twice.
 
     Note on editions: matching uses the literal ``edition`` argument
     ("am"/"pm") that :func:`claude.generate_script` was invoked with —
@@ -289,10 +256,12 @@ def load_schedule_override(
         return None
 
     def _fail(msg: str) -> None:
-        log.warning(f"schedule: {msg}; proceeding with regular programming")
-        if alert_on_failure:
-            _alert_schedule_failure(config, edition, msg)
-        return None
+        problems.report(
+            f"The schedule could not be read for the {edition} edition of "
+            f"{run_date}: {msg}. Regular programming applies — a deep dive or "
+            f"a skip that was scheduled for this day has no effect. Check the "
+            f"schedule manifest."
+        )
 
     bucket = sched_cfg.get("s3_bucket") or config.get("s3_bucket")
     if not bucket:

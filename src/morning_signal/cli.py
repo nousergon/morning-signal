@@ -272,19 +272,13 @@ def watchdog(
             "instead of false-alarming on staleness."
         ),
     ),
-    notify: bool = typer.Option(
-        False, "--notify",
-        help="Send a Telegram alert via the configured notifier when the check fails.",
-    ),
 ) -> None:
     """Verify today's episode actually landed in S3 (outcome-based health check).
 
     Exits 0 when the episode is present + fresh, 1 otherwise. Run it on a timer
     shortly after the generate slot to catch the SILENT failure modes the
-    in-process notifier cannot report: bootstrap/AssumeRole/SSM failures, the
-    timer never firing, or an OOM kill. A bootstrap failure here surfaces as a
-    non-zero exit (the deployment wrapper turns that into an alert from an
-    identity independent of the runner role).
+    exit status of ``generate`` cannot show, above all a timer that never
+    fired. A bootstrap failure here is a non-zero exit too.
 
     Invocations outside the ``--generate-window-hours`` tolerance of the
     edition's expected generate slot exit 0 with a skip line instead of
@@ -304,7 +298,6 @@ def watchdog(
         FeedUndelivered,
         check_episode_fresh,
         check_feed_delivers,
-        send_alert,
     )
 
     _aws._AWS_SESSION = _aws._load_runner_session()
@@ -340,15 +333,11 @@ def watchdog(
         return
 
     # A console-scheduled skip (schedule manifest, mode=skip) is the same
-    # expected absence. ``alert_on_failure=False``: the watchdog IS the
-    # alerting layer — an unreadable manifest must fail toward CHECKING
-    # freshness (and paging on a genuinely missing episode), never toward
-    # silently suppressing the page.
+    # expected absence. An unreadable manifest must fail toward CHECKING
+    # freshness, never toward silently treating the episode as skipped.
     from morning_signal.schedule_override import load_schedule_override
 
-    sched_entry = load_schedule_override(
-        config, date, edition, alert_on_failure=False
-    )
+    sched_entry = load_schedule_override(config, date, edition)
     if sched_entry and sched_entry["mode"] == "skip":
         log.info(
             f"Watchdog OK: {date} is a scheduled skip in the schedule "
@@ -364,13 +353,7 @@ def watchdog(
         # (alpha-engine-config-I12901).
         check_feed_delivers(config, date, edition)
     except (EpisodeMissing, EpisodeStale, FeedUndelivered) as exc:
-        message = (
-            f"🚨 Morning Signal watchdog: {edition.upper()} episode for {date} "
-            f"is MISSING/STALE — {exc}"
-        )
-        log.error(message)
-        if notify:
-            send_alert(config, edition, message)
+        log.error(f"Watchdog: {edition.upper()} episode for {date} is MISSING/STALE — {exc}")
         raise typer.Exit(code=1)
 
     log.info(

@@ -15,7 +15,7 @@ Why the split. Prompts moved off SSM 2026-05-27 because SSM Advanced-tier
 parameters are capped at 8,192 chars and a customized prompt can exceed that.
 S3 has no comparable size cap and the morning-signal-runner-role already holds
 `s3:GetObject` on the bucket. SSM keeps small structured config (config-yaml) +
-secrets (anthropic-api-key, telegram creds) where the SecureString primitive is
+secrets (anthropic-api-key) where the SecureString primitive is
 the right home; S3 keeps content whose size is a function of the product. See
 `feedback_sota_institutional_default_no_shortcuts`.
 
@@ -142,8 +142,8 @@ def _load_config_and_prompts(fetch, tmpdir: Path, ssm_region: str) -> None:
 
 
 def _maybe_load_from_ssm() -> None:
-    """If MORNING_SIGNAL_USE_SSM=1, fetch config + prompt + key + Telegram
-    creds from SSM and rewrite the paths in `morning_signal.config` to
+    """If MORNING_SIGNAL_USE_SSM=1, fetch config + prompt + keys
+    from SSM and rewrite the paths in `morning_signal.config` to
     point at the tmpdir copies.
     """
     if os.environ.get("MORNING_SIGNAL_USE_SSM") != "1":
@@ -157,8 +157,7 @@ def _maybe_load_from_ssm() -> None:
 
     def fetch_optional(name: str) -> Optional[str]:
         """SSM fetch that tolerates ParameterNotFound — for params that
-        are optional per-install (Telegram creds when notifications
-        aren't enabled, etc.)."""
+        are optional per-install."""
         try:
             return fetch(name)
         except Exception as e:
@@ -222,7 +221,7 @@ def _maybe_load_from_ssm() -> None:
     #
     # Optional: an install with no router provisioned simply has no parameter,
     # and a router-group `llm` spec then fails to resolve and engages the
-    # configured fallback with an alert (claude.RouterGroupUnresolvable).
+    # configured fallback with a reported problem (claude.RouterGroupUnresolvable).
     router_secret_name = os.environ.get(
         "KREPIS_ROUTER_CREDENTIAL_SECRET", "ROUTER_CONSUMER_MORNINGSIGNAL"
     )
@@ -242,19 +241,6 @@ def _maybe_load_from_ssm() -> None:
                 "under the name declared by KREPIS_ROUTER_CREDENTIAL_SECRET"
             )
 
-    # Flow-doctor / Telegram creds. Local env-var overrides win (so
-    # one-off local debugging stays cheap); SSM fills in otherwise.
-    # Optional — installs with notifications.enabled=false don't need
-    # these params to exist in SSM at all.
-    if not os.environ.get("FLOW_DOCTOR_TELEGRAM_BOT_TOKEN"):
-        token = fetch_optional("/morning-signal/flow-doctor-telegram-bot-token")
-        if token:
-            os.environ["FLOW_DOCTOR_TELEGRAM_BOT_TOKEN"] = token
-    if not os.environ.get("FLOW_DOCTOR_TELEGRAM_CHAT_ID"):
-        chat_id = fetch_optional("/morning-signal/flow-doctor-telegram-chat-id")
-        if chat_id:
-            os.environ["FLOW_DOCTOR_TELEGRAM_CHAT_ID"] = chat_id
-
     # GCP service-account key for the Chirp3 HD TTS engine (tts.engine: google).
     # Optional — Polly installs stay key-less. The Google SDK reads
     # GOOGLE_APPLICATION_CREDENTIALS as a FILE PATH (not inline JSON), so
@@ -273,6 +259,5 @@ def _maybe_load_from_ssm() -> None:
 
     log.info(
         f"SSM: loaded {'secrets' if os.environ.get(_config.CONFIG_ENV_VAR) else 'config + prompt + secrets'} "
-        f"({'+ Telegram creds ' if os.environ.get('FLOW_DOCTOR_TELEGRAM_BOT_TOKEN') else ''}"
-        f"tmpdir={tmpdir})"
+        f"(tmpdir={tmpdir})"
     )

@@ -14,6 +14,7 @@ from moto import mock_aws
 
 from morning_signal import claude as _claude
 from morning_signal import config as _config
+from morning_signal import problems
 
 pytestmark = pytest.mark.usefixtures("no_archive")
 
@@ -496,14 +497,12 @@ def test_generate_script_publishes_with_alert_when_required_topic_unmet(
 ):
     """Degraded-coverage policy (2026-06-26): an uncovered required search
     topic is a quality defect, NOT grounds to withhold the episode. The
-    DEFAULT behaviour is publish-anyway + fire a flow-doctor/Telegram alert
+    DEFAULT behaviour is publish-anyway + report a problem
     naming the uncovered topics — never raise. The global search floor was
     met (record_search_events >= floor), so only a specific segment is stale.
     """
     prompt_path = tmp_path / "p.md"
     prompt_path.write_text("prompt")
-
-    sent: list[tuple] = []
 
     anth_mock, _ = _make_anthropic_mock("Mostly grounded body.")
     with patch.dict(sys.modules, {"anthropic": anth_mock}), \
@@ -512,10 +511,6 @@ def test_generate_script_publishes_with_alert_when_required_topic_unmet(
          patch.object(
              _claude, "unmet_required_topics",
              return_value=["MAGA Pulse", "Anti-MAGA / Heterodox-Right Pulse"],
-         ), \
-         patch(
-             "morning_signal.watchdog.send_alert",
-             side_effect=lambda *a, **kw: sent.append((a, kw)) or True,
          ):
         out = fresh_ge_module.generate_script(
             {
@@ -531,10 +526,8 @@ def test_generate_script_publishes_with_alert_when_required_topic_unmet(
     # Episode shipped (no raise) with the canonical opener prepended.
     assert out.startswith("Welcome to Morning Signal.")
     assert "Mostly grounded body." in out
-    # Exactly one degraded-coverage alert fired, naming the uncovered topics.
-    assert len(sent) == 1
-    alert_args, _ = sent[0]
-    message = alert_args[2]  # send_alert(config, edition, message)
+    # Exactly one problem, naming the uncovered topics.
+    [message] = problems.reported
     assert "DEGRADED COVERAGE" in message
     assert "MAGA Pulse" in message
     assert "Anti-MAGA / Heterodox-Right Pulse" in message
@@ -551,17 +544,11 @@ def test_generate_script_required_topics_fatal_flag_restores_abort(
     prompt_path = tmp_path / "p.md"
     prompt_path.write_text("prompt")
 
-    sent: list[tuple] = []
-
     anth_mock, _ = _make_anthropic_mock("body")
     with patch.dict(sys.modules, {"anthropic": anth_mock}), \
          patch.object(_config, "PROMPT_FILE", prompt_path), \
          patch.object(_claude, "record_search_events", return_value=8), \
-         patch.object(_claude, "unmet_required_topics", return_value=["MAGA Pulse"]), \
-         patch(
-             "morning_signal.watchdog.send_alert",
-             side_effect=lambda *a, **kw: sent.append((a, kw)) or True,
-         ):
+         patch.object(_claude, "unmet_required_topics", return_value=["MAGA Pulse"]):
         with pytest.raises(RuntimeError, match="required search topic"):
             fresh_ge_module.generate_script(
                 {
@@ -574,7 +561,7 @@ def test_generate_script_required_topics_fatal_flag_restores_abort(
                 "2026-06-26",
                 "am",
             )
-    assert sent == []  # no alert in hard-abort mode
+    assert problems.reported == []  # nothing shipped in hard-abort mode
 
 
 # ── main() orchestration ─────────────────────────────────────────────────────
@@ -627,58 +614,6 @@ def test_main_full_pipeline_script_only(
     meta = json.loads((tmp_episodes_dir / "2026-05-14-pm.json").read_text())
     assert meta["edition"] == "pm"
     assert meta["audio_file"] is None
-
-
-@mock_aws
-def test_main_failure_path_routes_through_flow_doctor_guard(
-    fresh_ge_module, aws_env, tmp_episodes_dir, tmp_scripts_dir,
-    sample_config, monkeypatch, tmp_path
-):
-    """Uncaught exception in main() must propagate through the
-    flow-doctor ``guard()`` context manager so the configured
-    Telegram notifier files the report, then re-raise so the
-    cron-runner sees a non-zero exit code.
-
-    We monkeypatch ``make_doctor`` to hand back the flow-doctor
-    pytest plugin's RecordingFlowDoctor — this verifies the wiring
-    captures the exception without needing Telegram credentials or
-    network access.
-    """
-    cfg = tmp_path / "config.yaml"
-    cfg.write_text(json.dumps(sample_config))
-    prompt = tmp_path / "prompt.md"
-    prompt.write_text("# Test prompt")
-    monkeypatch.setattr(_config, "CONFIG_FILE", cfg)
-    monkeypatch.setattr(_config, "PROMPT_FILE", prompt)
-
-    # Force generate_script to throw — the failure must propagate
-    # through doctor.guard() and re-raise.
-    def boom(*args, **kwargs):
-        raise RuntimeError("synthetic test failure")
-
-    monkeypatch.setattr(fresh_ge_module, "generate_script", boom)
-
-    # Swap make_doctor → returns the RecordingFlowDoctor for the
-    # guard() side, and None for the success-notifier side (failure
-    # path doesn't touch the success notifier).
-    from flow_doctor.testing import RecordingFlowDoctor
-    recorder = RecordingFlowDoctor()
-    monkeypatch.setattr(
-        fresh_ge_module, "make_doctor", lambda config, edition: (recorder, None)
-    )
-
-    monkeypatch.setattr(sys, "argv", [
-        "generate_episode.py", "--date", "2026-05-14", "--edition", "am", "--script-only",
-    ])
-
-    with pytest.raises(RuntimeError, match="synthetic"):
-        fresh_ge_module.main()
-
-    # guard() should have captured the failure as a single report,
-    # tagged with the exc_type the cron-runner cares about.
-    assert len(recorder.reports) == 1
-    assert recorder.last.exc_type == "RuntimeError"
-    assert "synthetic" in (recorder.last.exc_message or "")
 
 
 @mock_aws

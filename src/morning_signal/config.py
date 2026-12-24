@@ -84,13 +84,6 @@ class _Schedule(_Block):
     s3_key: str = ""
 
 
-class _Notifications(_Block):
-    """The Telegram token and chat are secrets: with a settings file they come only from the environment."""
-
-    enabled: bool
-    telegram_message_thread_id: Optional[int] = None
-
-
 class _Prompts(_Block):
     weekday: str = Field(pattern=r"\S")
     weekend: str = Field(pattern=r"\S")
@@ -118,7 +111,6 @@ class _Settings(_Block):
     skip_dates: list = []
     news_context: Optional[_NewsContext] = None
     schedule: Optional[_Schedule] = None
-    notifications: Optional[_Notifications] = None
     prompts: _Prompts
 
 
@@ -129,6 +121,8 @@ def load_config() -> dict:
     config = yaml.safe_load(CONFIG_FILE.read_text())
     if os.environ.get(CONFIG_ENV_VAR):
         _Settings.model_validate(config)
+    elif "notifications" in (config or {}):
+        log.warning("config.yaml: `notifications` is no longer used; remove it. The exit status tells how a run ended.")
     return config
 
 

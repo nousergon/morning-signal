@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 
 import boto3
@@ -19,6 +20,7 @@ import pytest
 from moto import mock_aws
 
 from morning_signal import config as _config
+from morning_signal import problems
 from morning_signal import publish as _publish
 from morning_signal import watchdog
 
@@ -127,6 +129,40 @@ def test_no_publish_then_ordinary_run_publishes_the_existing_audio(env, monkeypa
     assert calls == ["llm", "tts"]
     _run(ge, monkeypatch)
     assert calls == ["llm", "tts"] and _meta(ge)["published_at"]
+
+
+@mock_aws
+def test_a_run_with_a_problem_still_publishes_and_exits_3(env, monkeypatch):
+    ge, config, calls = env
+    _bucket()
+    script = ge.generate_script
+
+    def with_problem(*a, **kw):
+        problems.report("look at this")
+        return script()
+
+    monkeypatch.setattr(ge, "generate_script", with_problem)
+    with pytest.raises(SystemExit) as ended:
+        _run(ge, monkeypatch)
+    assert ended.value.code == 3
+    watchdog.check_feed_delivers(config, DATE, EDITION)
+
+    _run(ge, monkeypatch)  # the next run in the same process starts clean, and ends without SystemExit
+
+
+@mock_aws
+@pytest.mark.parametrize("date, flag, floor, short", [
+    (DATE, "--no-publish", {"am": 3, "weekend": 0}, True),
+    (DATE, "--no-publish", {"am": 2, "weekend": 3}, False),
+    ("2026-05-16", "--no-publish", {"am": 0, "weekend": 3}, True),  # a Saturday
+    (DATE, "--script-only", {"am": 3}, False),
+])
+def test_a_script_below_its_floor_is_a_problem(env, monkeypatch, date, flag, floor, short):
+    ge, config, _calls = env
+    _config.CONFIG_FILE.write_text(json.dumps({**config, "min_script_words": floor}))
+    with pytest.raises(SystemExit) if short else nullcontext():
+        _run(ge, monkeypatch, flag, date=date)
+    assert ["has 2 words, below the 3-word floor" in p for p in problems.reported] == [True] * short
 
 
 @mock_aws
@@ -424,15 +460,3 @@ def test_prefixed_feed_and_enclosure_are_checked_under_the_prefix(aws):
     cfg = dict(WD_CONFIG, s3_prefix="pod/")
     assert watchdog.feed_key(cfg) == "pod/feed.xml"
     assert watchdog.check_feed_delivers(cfg, DATE, EDITION) == url
-
-
-@pytest.mark.parametrize("target, sent", [("telegram:1", True), (None, False)])
-def test_send_alert_reports_whether_the_notifier_sent(monkeypatch, target, sent):
-    from morning_signal import notify
-
-    class _N:
-        def send_raw(self, message):
-            return target
-
-    monkeypatch.setattr(notify, "make_doctor", lambda config, edition: (None, _N()))
-    assert watchdog.send_alert({}, "am", "m") is sent

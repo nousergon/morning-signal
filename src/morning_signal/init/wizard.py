@@ -292,12 +292,6 @@ def step_write_config(state: WizardState, force: bool = False) -> StepResult:
         "fallback_llm": {"provider": "router", "model": "low"},
         "max_tokens": 8192,
         "feed_max_episodes": 90,
-        "notifications": {
-            "enabled": False,
-            "sender": "",
-            "recipients": [],
-            "ses_region": "us-east-1",
-        },
     }
     config_path.write_text(yaml.safe_dump(config_data, sort_keys=False))
     prompt_path.write_text(_load_preset(state.prompt_style))

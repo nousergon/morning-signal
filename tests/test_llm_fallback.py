@@ -12,7 +12,7 @@ longer a hardcoded provider slug, and there is no longer a silent
 direct-Anthropic default when it is unset or a tier-3 forced-search
 last-resort when it also fails. A compound failure of both configured tiers
 now fails closed (`model-router-policy` §5.3) rather than getting a third
-attempt: no episode, one alert (:func:`claude._alert_fallback_exhausted`).
+attempt: no episode, and the run fails.
 
 Every call also writes a ``{date}-{edition}.llm_decision.json`` recording
 which model actually produced (or failed to produce) the script.
@@ -33,7 +33,7 @@ import pytest
 from krepis.llm import GroundedResult, LLMUsage
 from krepis.llm_config import LLMConfigError, ModelSpec
 
-from morning_signal import claude
+from morning_signal import claude, problems
 
 
 def _grounded(*, provider, model, text, n_searches, citations=None):
@@ -234,10 +234,10 @@ def test_falls_back_when_primary_has_no_search_results(monkeypatch, tmp_path):
     assert decision["primary_outcome"] is None  # the guard raised before an outcome existed
 
 
-def test_hard_aborts_when_both_primary_and_fallback_fail(monkeypatch, tmp_path):
+def test_hard_aborts_when_both_primary_and_fallback_fail(monkeypatch, tmp_path, caplog):
     """model-router-policy §5.3: a total compelled-path loss (here, both
-    configured tiers producing no usable content) fails closed — one
-    alert, no episode. Closes-when criterion #3 of alpha-engine-config
+    configured tiers producing no usable content) fails closed —
+    an ERROR line, no episode. Closes-when criterion #3 of alpha-engine-config
     I6980."""
     monkeypatch.setattr(claude._config, "EPISODES_DIR", tmp_path)
     _mock_group_resolver(monkeypatch, {
@@ -255,12 +255,6 @@ def test_hard_aborts_when_both_primary_and_fallback_fail(monkeypatch, tmp_path):
     }
     monkeypatch.setattr(claude, "LLMClient", _client_factory(plan))
 
-    sent: list[str] = []
-    monkeypatch.setattr(
-        "morning_signal.watchdog.send_alert",
-        lambda config, edition, message: sent.append(message) or True,
-    )
-
     with pytest.raises(SystemExit):
         claude.generate_script(
             _base_config(fallback_llm=_FALLBACK_LLM_CONFIG), "2026-07-06", "am"
@@ -272,8 +266,7 @@ def test_hard_aborts_when_both_primary_and_fallback_fail(monkeypatch, tmp_path):
     assert decision["fell_back"] is True
     assert decision["fallback_outcome"]["script_chars"] == 0
 
-    assert len(sent) == 1, "a fully-exhausted cascade must fail closed with exactly one alert"
-    assert "NO EPISODE" in sent[0]
+    assert "no episode today" in caplog.text
 
 
 # ── Fail-closed contract (alpha-engine-config-I6980) ─────────────────────
@@ -316,12 +309,6 @@ def test_fallback_llm_naming_a_bare_provider_is_refused(monkeypatch, tmp_path):
 
     monkeypatch.setattr(claude, "LLMClient", _MustNeverBeCalledForFallback)
 
-    sent: list[str] = []
-    monkeypatch.setattr(
-        "morning_signal.watchdog.send_alert",
-        lambda config, edition, message: sent.append(message) or True,
-    )
-
     config = _base_config(fallback_llm=(
         '{"provider": "openrouter", "model": "deepseek/deepseek-v4-flash", '
         '"reasoning": {"exclude": true}}'
@@ -333,9 +320,6 @@ def test_fallback_llm_naming_a_bare_provider_is_refused(monkeypatch, tmp_path):
     with pytest.raises(LLMConfigError, match="bare provider"):
         claude.generate_script(config, "2026-07-06", "am")
 
-    assert len(sent) == 1
-    assert "NO EPISODE" in sent[0]
-
 
 def test_hard_aborts_when_primary_and_fallback_both_fail_grounding(
     monkeypatch, tmp_path
@@ -343,7 +327,7 @@ def test_hard_aborts_when_primary_and_fallback_both_fail_grounding(
     """Both configured tiers fail their own content-grounding check (zero
     citations) — must hard-abort. There is no tier 3 to catch this
     anymore; the RuntimeError from the fallback attempt propagates
-    directly, and it is the ONE alert the fail-closed path fires."""
+    directly."""
     monkeypatch.setattr(claude._config, "EPISODES_DIR", tmp_path)
     _mock_group_resolver(monkeypatch, {
         _FALLBACK_GROUP: _compelled_edge("anthropic", "claude-haiku-4-5"),
@@ -360,23 +344,14 @@ def test_hard_aborts_when_primary_and_fallback_both_fail_grounding(
     }
     monkeypatch.setattr(claude, "LLMClient", _client_factory(plan))
 
-    sent: list[str] = []
-    monkeypatch.setattr(
-        "morning_signal.watchdog.send_alert",
-        lambda config, edition, message: sent.append(message) or True,
-    )
-
     with pytest.raises(RuntimeError, match="zero citations"):
         claude.generate_script(
             _base_config(fallback_llm=_FALLBACK_LLM_CONFIG), "2026-07-06", "am"
         )
 
     # Exception propagates before the decision log would be written, same
-    # as the anthropic-only-config hard-abort case — but the fail-closed
-    # alert still fires (it is what tells a human the episode didn't ship).
+    # as the anthropic-only-config hard-abort case.
     assert not _decision_path(tmp_path).exists()
-    assert len(sent) == 1
-    assert "NO EPISODE" in sent[0]
 
 
 def test_no_fallback_when_primary_is_already_anthropic(monkeypatch, tmp_path):
@@ -614,12 +589,6 @@ def test_unresolvable_router_group_falls_back_and_alerts(monkeypatch, tmp_path):
 
     monkeypatch.setattr(claude, "LLMClient", _AnthropicOnly)
 
-    sent: list[str] = []
-    monkeypatch.setattr(
-        "morning_signal.watchdog.send_alert",
-        lambda config, edition, message: sent.append(message) or True,
-    )
-
     script = claude.generate_script(
         _base_config(
             llm='{"provider": "litellm", "model": "high"}',
@@ -629,8 +598,8 @@ def test_unresolvable_router_group_falls_back_and_alerts(monkeypatch, tmp_path):
     )
 
     assert "Aired on the fallback" in script
-    assert len(sent) == 1
-    assert "never callable from this deployment" in sent[0]
+    assert len(problems.reported) == 1
+    assert "never callable from this deployment" in problems.reported[0]
     decision = json.loads(_decision_path(tmp_path, "2026-08-08").read_text())
     # The decision log records the DECLARED primary, not the fallback —
     # reporting the fallback there would erase the fact that the configured
@@ -680,12 +649,6 @@ def test_group_resolving_to_a_direct_provider_is_refused(monkeypatch, tmp_path):
 
     monkeypatch.setattr(claude, "LLMClient", _AnthropicOnly)
 
-    sent: list[str] = []
-    monkeypatch.setattr(
-        "morning_signal.watchdog.send_alert",
-        lambda config, edition, message: sent.append(message) or True,
-    )
-
     script = claude.generate_script(
         _base_config(
             llm='{"provider": "litellm", "model": "high"}',
@@ -695,7 +658,7 @@ def test_group_resolving_to_a_direct_provider_is_refused(monkeypatch, tmp_path):
     )
 
     assert "Aired on the fallback" in script
-    assert len(sent) == 1
+    assert len(problems.reported) == 1
     decision = json.loads(_decision_path(tmp_path, "2026-08-08").read_text())
     assert decision["used_provider"] == "anthropic"
 
@@ -908,20 +871,14 @@ def test_primary_unusable_in_this_deployment_alerts(monkeypatch, tmp_path):
 
     monkeypatch.setattr(claude, "LLMClient", _PrimaryNotInstalled)
 
-    sent: list[str] = []
-    monkeypatch.setattr(
-        "morning_signal.watchdog.send_alert",
-        lambda config, edition, message: sent.append(message) or True,
-    )
-
     script = claude.generate_script(
         _base_config(fallback_llm=_FALLBACK_LLM_CONFIG), "2026-08-08", "am"
     )
 
     assert "Aired on the fallback" in script
-    assert len(sent) == 1, "a permanently-unusable primary must raise exactly one alert"
-    assert "never callable from this deployment" in sent[0]
-    assert "openrouter" in sent[0]
+    assert len(problems.reported) == 1, "a permanently-unusable primary must raise exactly one alert"
+    assert "never callable from this deployment" in problems.reported[0]
+    assert "openrouter" in problems.reported[0]
 
 
 def test_ordinary_provider_failure_does_not_alert(monkeypatch, tmp_path):
@@ -952,17 +909,11 @@ def test_ordinary_provider_failure_does_not_alert(monkeypatch, tmp_path):
 
     monkeypatch.setattr(claude, "LLMClient", _FailThenAnthropic)
 
-    sent: list[str] = []
-    monkeypatch.setattr(
-        "morning_signal.watchdog.send_alert",
-        lambda config, edition, message: sent.append(message) or True,
-    )
-
     claude.generate_script(
         _base_config(fallback_llm=_FALLBACK_LLM_CONFIG), "2026-08-08", "am"
     )
 
-    assert sent == []
+    assert problems.reported == []
 
 
 def test_non_runtime_error_from_primary_engages_fallback(monkeypatch, tmp_path):
@@ -1053,22 +1004,16 @@ def test_a_400_from_the_router_primary_alerts(monkeypatch, tmp_path):
 
     monkeypatch.setattr(claude, "LLMClient", _RouterRejects)
 
-    sent: list[str] = []
-    monkeypatch.setattr(
-        "morning_signal.watchdog.send_alert",
-        lambda config, edition, message: sent.append(message) or True,
-    )
-
     script = claude.generate_script(
         _base_config(fallback_llm=_FALLBACK_LLM_CONFIG), "2026-08-09", "am"
     )
 
     assert "Aired on the fallback" in script
-    assert len(sent) == 1, (
+    assert len(problems.reported) == 1, (
         "a primary rejected 400 by the router must alert — the next run sends "
         "the same request and gets the same 400"
     )
-    assert "never callable from this deployment" in sent[0]
+    assert "never callable from this deployment" in problems.reported[0]
 
 
 def test_a_402_still_does_not_alert(monkeypatch, tmp_path):
@@ -1102,17 +1047,11 @@ def test_a_402_still_does_not_alert(monkeypatch, tmp_path):
 
     monkeypatch.setattr(claude, "LLMClient", _FailThenAnthropic)
 
-    sent: list[str] = []
-    monkeypatch.setattr(
-        "morning_signal.watchdog.send_alert",
-        lambda config, edition, message: sent.append(message) or True,
-    )
-
     claude.generate_script(
         _base_config(fallback_llm=_FALLBACK_LLM_CONFIG), "2026-08-09", "am"
     )
 
-    assert sent == [], "a 402 is what the fallback chain is for"
+    assert problems.reported == [], "a 402 is what the fallback chain is for"
 
 
 def test_status_is_read_from_the_attribute_not_only_the_message():
@@ -1176,12 +1115,6 @@ def test_the_registry_derived_egress_proxy_degrade_is_ACCEPTED(monkeypatch, tmp_
 
     monkeypatch.setattr(claude, "LLMClient", _ServedOnTheDegradedRoute)
 
-    sent: list[str] = []
-    monkeypatch.setattr(
-        "morning_signal.watchdog.send_alert",
-        lambda config, edition, message: sent.append(message) or True,
-    )
-
     cfg = _base_config(llm='{"provider": "litellm", "model": "high"}')
     script = claude.generate_script(cfg, "2026-08-12", "am")
 
@@ -1192,9 +1125,9 @@ def test_the_registry_derived_egress_proxy_degrade_is_ACCEPTED(monkeypatch, tmp_
     # §5.4: every degraded-mode entry alerts, with the reason. Resolution
     # SUCCEEDED here, so without this nothing says the edge was not what served
     # it — a router unreachable for a week looks like one that is working.
-    assert len(sent) == 1, "a degraded-route episode must raise exactly one alert"
-    assert "DEGRADED" in sent[0]
-    assert "egress_proxy" in sent[0]
+    assert len(problems.reported) == 1, "a degraded-route episode must raise exactly one alert"
+    assert "DEGRADED" in problems.reported[0]
+    assert "egress_proxy" in problems.reported[0]
 
 
 def test_a_direct_provider_route_is_still_refused(monkeypatch, tmp_path):
@@ -1305,50 +1238,6 @@ class TestRouterPathDoesNotShadowTheRegistryBudget:
         )
 
         assert seen["max_tokens"] == 12000
-
-
-def test_the_degraded_route_alert_names_the_running_edition(monkeypatch, tmp_path):
-    """`send_alert` passes the edition to `notify.make_doctor`, which uses it to
-    pick the notification target — so a hardcoded value sends a PM-edition alert
-    to the AM flow. The first version of `_alert_degraded_route` hardcoded
-    "am"."""
-    monkeypatch.setattr(claude._config, "EPISODES_DIR", tmp_path)
-
-    degraded_spec = ModelSpec(
-        "deepseek", "deepseek-v4-pro",
-        base_url="http://127.0.0.1:8972", api_key_env="DEEPSEEK_API_KEY",
-        max_tokens=4096,
-    )
-    monkeypatch.setattr(
-        "krepis.router.resolve_group_spec",
-        lambda group, **kw: (degraded_spec, {"route": "egress_proxy"}),
-    )
-
-    class _Served:
-        def __init__(self, spec, **kw):
-            self.spec = spec
-
-        def complete_grounded(self, **kw):
-            return _grounded(
-                provider="deepseek", model="deepseek-v4-pro",
-                text="Welcome to Morning Signal. Evening edition on the degraded route.",
-                n_searches=4,
-            )
-
-    monkeypatch.setattr(claude, "LLMClient", _Served)
-
-    editions: list[str] = []
-    monkeypatch.setattr(
-        "morning_signal.watchdog.send_alert",
-        lambda config, edition, message: editions.append(edition) or True,
-    )
-
-    cfg = _base_config(llm='{"provider": "litellm", "model": "high"}')
-    claude.generate_script(cfg, "2026-08-12", "pm")
-
-    assert editions == ["pm"], (
-        f"the degraded-route alert must name the running edition, got {editions!r}"
-    )
 
 
 # ── declared_llm_spec's unconfigured-`llm` default ──
@@ -1469,7 +1358,6 @@ def test_script_below_floor_on_every_tier_fails_closed(monkeypatch, tmp_path):
         _FALLBACK_GROUP: _compelled_edge("anthropic", "claude-haiku-4-5"),
     })
     monkeypatch.setattr(claude, "LLMClient", _client_factory(_floor_plan(10, 20)))
-    monkeypatch.setattr(claude, "_alert_fallback_exhausted", lambda *a, **kw: None)
 
     with pytest.raises(RuntimeError, match="below the 50-word floor"):
         claude.generate_script(
@@ -1486,7 +1374,6 @@ def test_floor_default_is_enforced_when_config_is_silent(monkeypatch, tmp_path):
         _FALLBACK_GROUP: _compelled_edge("anthropic", "claude-haiku-4-5"),
     })
     monkeypatch.setattr(claude, "LLMClient", _client_factory(_floor_plan(499, 499)))
-    monkeypatch.setattr(claude, "_alert_fallback_exhausted", lambda *a, **kw: None)
     cfg = _base_config(fallback_llm=_FALLBACK_LLM_CONFIG)
     del cfg["min_script_words"]
 

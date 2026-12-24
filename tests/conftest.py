@@ -11,6 +11,8 @@ import pytest
 # Make the package importable when running from a fresh clone without editable install
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
+from morning_signal import problems  # noqa: E402
+
 
 @pytest.fixture(autouse=True)
 def _hermetic_llm_env(monkeypatch):
@@ -33,6 +35,11 @@ def _no_default_script_floor(monkeypatch):
     from morning_signal import config as _config
 
     monkeypatch.setattr(_config, "DEFAULT_MIN_SCRIPT_WORDS", 0)
+
+
+@pytest.fixture(autouse=True)
+def _no_problems():
+    problems.clear()
 
 
 @pytest.fixture
@@ -103,13 +110,6 @@ def sample_config() -> dict:
         # test_orchestration's web-search-floor tests).
         "min_grounding_citations": 0,
         "feed_max_episodes": 90,
-        "notifications": {
-            # Disabled by default in the fixture — tests that exercise
-            # the flow-doctor path build their own config inline with
-            # the telegram_* fields populated, since most orchestration
-            # tests don't care about notifications.
-            "enabled": False,
-        },
     }
 
 

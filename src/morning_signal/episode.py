@@ -6,6 +6,7 @@ import argparse
 import json
 import logging
 import os
+import sys
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -13,9 +14,9 @@ from pathlib import Path
 from morning_signal import archive as _archive
 from morning_signal import aws as _aws
 from morning_signal import config as _config
+from morning_signal import problems
 from morning_signal.claude import generate_script
 from morning_signal.feed import shown_episodes
-from morning_signal.notify import make_doctor, notify_success
 from morning_signal.schedule_override import load_schedule_override, record_applied
 from morning_signal.publish import publish_to_s3
 from morning_signal.tts import synthesize
@@ -189,7 +190,7 @@ def _is_day_off(config: dict, date_str: str, edition: str) -> bool:
     """Whether no episode is expected: a skip date, a scheduled skip, or an evening without trading."""
     if date_str in _config.parse_skip_dates(config) or (edition == "pm" and is_non_trading_day(date_str)):
         return True
-    entry = load_schedule_override(config, date_str, edition, alert_on_failure=False)
+    entry = load_schedule_override(config, date_str, edition)
     return bool(entry and entry["mode"] == "skip")
 
 
@@ -250,7 +251,6 @@ def hours_since_generate_slot(edition: str) -> float:
 from morning_signal.aws import _aws_client, _load_runner_session, _maybe_load_from_ssm  # noqa: E402,F401
 from morning_signal.claude import EDITION_LABELS, generate_script, is_non_trading_day, opening_line  # noqa: E402,F401
 from morning_signal.config import load_config, load_prompt  # noqa: E402,F401
-from morning_signal.notify import make_doctor, notify_success  # noqa: E402,F401
 from morning_signal.publish import publish_to_s3  # noqa: E402,F401
 from morning_signal.tts import _adjust_speed, _chunk_text, _concat_mp3s, synthesize, tts_google, tts_polly  # noqa: E402,F401
 
@@ -274,8 +274,6 @@ __all__ = [
     "load_config",
     "load_prompt",
     "main",
-    "make_doctor",
-    "notify_success",
     "opening_line",
     "publish_to_s3",
     "save_metadata",
@@ -324,7 +322,6 @@ def _dry_run_report(config: dict, args) -> None:
     log.info(f"  TTS:               {_tts_engine} · {_tts_voice} · {_tts.get('speed')}x")
     import imageio_ffmpeg
     log.info(f"  ffmpeg:            {imageio_ffmpeg.get_ffmpeg_version()} at {imageio_ffmpeg.get_ffmpeg_exe()}")  # raises when none runs
-    log.info(f"  Notifications:     {'enabled → ' + str(config.get('notifications', {}).get('recipients', [])) if config.get('notifications', {}).get('enabled') else 'disabled'}")
     # AWS reach check (no boto3 call — just the credential resolution)
     try:
         import boto3
@@ -347,6 +344,14 @@ def _dry_run_report(config: dict, args) -> None:
 
 
 def main():
+    """Run, then exit with :data:`problems.EXIT_PROBLEMS` if the finished run reported any."""
+    problems.clear()
+    _run()
+    if problems.reported:
+        sys.exit(problems.EXIT_PROBLEMS)
+
+
+def _run() -> None:
     parser = argparse.ArgumentParser(description="Morning Signal podcast generator")
     parser.add_argument("--date", default=None,
                         help="Episode date (YYYY-MM-DD). Default: today on the Pacific clock.")
@@ -389,25 +394,14 @@ def main():
     # switching to the console calendar silently no-ops the run before the
     # manifest is ever read. Root-caused 2026-07-10: an operator had removed
     # the equivalent console schedule-manifest entry but the SSM skip_dates
-    # list still held the old date, eating that day's episode with zero
-    # alert. Fire once per invocation; best-effort, never blocks the episode.
+    # list still held the old date, eating that day's episode in silence.
     if (config.get("schedule") or {}).get("enabled") and _config.parse_skip_dates(config):
-        _msg = (
+        problems.report(
             "config `skip_dates` is non-empty while the console schedule "
             "manifest (schedule.enabled: true) is also active — if this "
-            "list is stale, it will silently no-op today's run before the "
+            "list is stale, it will silently no-op a run before the "
             "schedule manifest is ever checked."
         )
-        log.warning(f"schedule: {_msg}")
-        try:
-            from morning_signal.watchdog import send_alert
-
-            send_alert(config, args.edition, f"⚠️ morning-signal: {_msg}")
-        except Exception:  # noqa: BLE001 — alerting must never block the episode
-            log.warning(
-                "schedule: stale skip_dates alert could not be sent",
-                exc_info=True,
-            )
 
     # Operator skip dates (config `skip_dates:`) suppress BOTH editions —
     # days the listener can't listen (travel, vacation). Clean no-op (exit 0,
@@ -432,14 +426,11 @@ def main():
     # single time per run. A ``skip`` entry is the console-schedulable
     # counterpart of the config skip_dates list above: same clean no-op,
     # same --force / --publish-only overrides, same watchdog suppression.
-    # ``alert_on_failure=False``: an unreadable manifest fails soft toward
-    # PRODUCING the regular episode (a pod you didn't want beats a missing
-    # pod), and generate_script's own load path is the one that alerts.
+    # An unreadable manifest fails soft toward PRODUCING the regular episode
+    # (a pod you didn't want beats a missing pod).
     schedule_entry = None
     if not args.publish_only:
-        schedule_entry = load_schedule_override(
-            config, args.date, args.edition, alert_on_failure=False
-        )
+        schedule_entry = load_schedule_override(config, args.date, args.edition)
     if schedule_entry and schedule_entry["mode"] == "skip":
         if args.force:
             log.info(
@@ -497,17 +488,8 @@ def main():
     started = datetime.now()
     progress = _make_progress()
 
-    # Build the flow-doctor that routes failure + healthy-completion
-    # pings through Telegram. Returns (None, None) when notifications
-    # are disabled or the Telegram creds aren't resolvable; in that
-    # case ``doctor.guard()`` becomes a nullcontext and the success
-    # ping no-ops, matching the pre-flow-doctor behaviour.
-    doctor, success_notifier = make_doctor(config, args.edition)
-    from contextlib import nullcontext
-    guard = doctor.guard() if doctor is not None else nullcontext()
-
     try:
-        with guard, progress:
+        with progress:
             phase = progress.add_task("[bold blue]Initializing", total=None)
             if not args.publish_only and not resume:
                 progress.update(phase, description="[bold blue]Generating script (Claude + web search)")
@@ -558,16 +540,22 @@ def main():
         elapsed = (datetime.now() - started).total_seconds()
         log.info(f"Done in {elapsed:.0f}s.")
     except BaseException as exc:
-        # doctor.guard() already filed the failure report via Telegram
-        # before re-raising; we keep the local log line for journalctl
-        # / systemd visibility and re-raise to preserve exit-code
-        # semantics for the cron-runner.
         log.error(f"FAILED: {type(exc).__name__}: {exc}")
         raise
 
-    # Success — notify only for full pipeline runs (not script-only / publish-only)
     if not args.script_only and not args.publish_only:
-        notify_success(success_notifier, args, config, audio_path)
+        _report_short_script(config, args.date, args.edition)
+
+
+def _report_short_script(config: dict, date_str: str, edition: str) -> None:
+    """An episode made before the floor was raised, or by hand, never met the check in ``generate_script``."""
+    script = _config.SCRIPTS_DIR / f"{_episode_stem(date_str, edition)}.md"
+    floor = _config.resolve_min_script_words(config, "weekend" if is_non_trading_day(date_str) else edition)
+    if script.exists() and (words := len(script.read_text().split())) < floor:
+        problems.report(
+            f"SHORT: the script of {script.stem} has {words} words, below the {floor}-word floor "
+            f"(min_script_words). The episode came out anyway; check it."
+        )
 
 
 # Shared Console between Progress and the RichHandler logging in cli._setup_logging.

@@ -17,7 +17,7 @@ A map of the codebase for readers and contributors. Morning Signal is a small (~
 4. Generate the script              claude.py  (Claude + web_search)
 5. Synthesize audio                 tts.py     (Polly or Google → MP3, ffmpeg speed)
 6. Publish                          publish.py (MP3 + artwork → S3)  +  feed.py (RSS)
-7. Notify                           notify.py  (Telegram; the whole run is fail-loud-wrapped)
+7. Exit status                      problems.py  (0 fine, 1 failed, 3 finished but look at the log)
 ```
 
 Step 2 is a single Claude call (`claude.generate_script`) with `web_search`, driven entirely by the user's prompt; post-processing scrubs any model meta-narration so only the spoken copy reaches TTS.
@@ -36,7 +36,7 @@ Step 2 is a single Claude call (`claude.generate_script`) with `web_search`, dri
 | `feed.py` | 171 | Builds the Apple/iTunes-compatible RSS feed from episode metadata. |
 | `publish.py` | 70 | Uploads MP3s + artwork + `feed.xml` to S3. |
 | `archive.py` | 85 | Keeps each script and metadata file in the bucket's `archive/`, and fetches what the machine lacks before a publishing run. |
-| `notify.py` | 175 | Telegram notification (via `flow-doctor`); `doctor.guard()` wraps the run and reports any uncaught exception (fail-loud). |
+| `problems.py` | 26 | Collects what a person should look at although the episode came out; `episode.main()` then exits with 3. Nothing here sends a message: the host's scheduler does. |
 | `cli.py` | 301 | Typer CLI (`generate` / `preview` / `subscribe` / `version` / `init`). |
 | `cost_telemetry.py` | 66 | Per-edition Anthropic cost JSONL. |
 | `search_telemetry.py` | 129 | Per-edition web-search query/result JSONL. |
@@ -65,4 +65,4 @@ A self-hoster only needs the **left column** — `pip install`, `morning-signal 
 - **Add an output/publish target** (beyond S3) → `publish.py` + `feed.py`.
 - **Change scheduling** → `init/wizard.py` installs the scheduler; the run is just `morning-signal generate`.
 
-Hard rules for contributions: the `pytest` suite stays green (coverage ≥ 80%); no secrets or private prompt content committed (the real prompts are gitignored — use the `.example` files); the fail-loud posture holds (the run is wrapped so failures surface, never silently swallowed). *(A `CONTRIBUTING.md` with the full dev setup is on the open-source-release roadmap.)*
+Hard rules for contributions: the `pytest` suite stays green (coverage ≥ 80%); no secrets or private prompt content committed (the real prompts are gitignored — use the `.example` files); the fail-loud posture holds (a failure ends the run with status 1, a lesser problem with 3, never silently swallowed). *(A `CONTRIBUTING.md` with the full dev setup is on the open-source-release roadmap.)*

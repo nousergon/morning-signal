@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-26
+
+### Removed
+
+- **morning-signal no longer sends messages.** The Telegram notices, `watchdog --notify`, the `notifications` setting, the two Telegram parameters in SSM and the `flow-doctor` dependency are gone. Let the scheduler tell you, for instance with `OnFailure=` in the systemd unit (see `infrastructure/README.md`). An old `config.yaml` with `notifications` still loads, with a warning. A file named by `MORNING_SIGNAL_CONFIG` is refused until the block is removed, which 0.4.0 accepts too, so remove it first.
+
+### Changed
+
+- **`generate` exits with 3 when the run finished but a person should look at it.** Each such problem is an `ERROR` line in the log: a script under `min_script_words`, a required search topic that was not covered, a primary model that can't be reached from this host, a degraded route, a schedule that could not be read, or `skip_dates` beside an active schedule. The episode is published as before. A failed run still exits with 1, and a run without problems with 0.
+
+### Fixed
+
+- **An unreadable schedule was only a warning in the log of `generate`.** It now counts as a problem, so the run ends with 3.
+
 ## [0.4.0] - 2026-12-26
 
 ### Fixed

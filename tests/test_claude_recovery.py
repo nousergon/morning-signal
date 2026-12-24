@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import pytest
 
-from morning_signal import claude
+from morning_signal import claude, problems
 from morning_signal.claude import _coverage_recovery_directive
 
 
@@ -88,9 +88,7 @@ RECOVERED = _Resp(
 
 @pytest.fixture
 def patched(monkeypatch):
-    """Stub out prompt loading, news context, telemetry IO, the trading-day
-    check, and the alert sink. Returns a dict the test can inspect."""
-    state = {"alerts": []}
+    """Stub out prompt loading, news context, telemetry IO, the trading-day check."""
     monkeypatch.setattr(claude, "load_prompt", lambda weekend=False: "SYSTEM PROMPT")
     monkeypatch.setattr(claude, "load_news_context", lambda config, run_date=None: "")
     monkeypatch.setattr(claude, "is_non_trading_day", lambda date_str: False)
@@ -104,11 +102,6 @@ def patched(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-real")
     monkeypatch.delenv(claude.LLM_ENV_VAR, raising=False)
 
-    def _fake_alert(config, edition, edition_label, date_str, unmet, n, budget):
-        state["alerts"].append(list(unmet))
-
-    monkeypatch.setattr(claude, "_alert_degraded_coverage", _fake_alert)
-    return state
 
 
 def _run(monkeypatch, responses, *, config):
@@ -137,7 +130,7 @@ def test_recovery_fixes_dropped_segment_and_suppresses_alert(monkeypatch, patche
     # Two generations: original + one recovery.
     assert len(client.messages.payloads) == 2
     # Full coverage after recovery → no degraded-coverage alert.
-    assert patched["alerts"] == []
+    assert problems.reported == []
 
 
 def test_recovery_user_message_names_the_dropped_segment(monkeypatch, patched):
@@ -167,7 +160,7 @@ def test_recovery_failure_keeps_original_and_alerts(monkeypatch, patched):
     script, client = _run(monkeypatch, [DEGRADED, DEGRADED], config=_base_config())
     assert "Shapiro" not in script  # original (degraded) draft kept
     assert len(client.messages.payloads) == 2  # original + one recovery attempt
-    assert patched["alerts"] == [["MAGA Pulse"]]
+    assert ["MAGA Pulse" in p for p in problems.reported] == [True]
 
 
 def test_recovery_disabled_skips_retry_and_alerts(monkeypatch, patched):
@@ -176,13 +169,13 @@ def test_recovery_disabled_skips_retry_and_alerts(monkeypatch, patched):
         config=_base_config(required_search_topics_recover=False),
     )
     assert len(client.messages.payloads) == 1  # no recovery pass
-    assert patched["alerts"] == [["MAGA Pulse"]]
+    assert ["MAGA Pulse" in p for p in problems.reported] == [True]
 
 
 def test_full_coverage_first_pass_needs_no_recovery(monkeypatch, patched):
     script, client = _run(monkeypatch, [RECOVERED], config=_base_config())
     assert len(client.messages.payloads) == 1
-    assert patched["alerts"] == []
+    assert problems.reported == []
 
 
 def test_fatal_aborts_only_after_failed_recovery(monkeypatch, patched):
@@ -199,7 +192,7 @@ def test_fatal_recovery_succeeds_publishes(monkeypatch, patched):
         config=_base_config(required_search_topics_fatal=True),
     )
     assert "Shapiro" in script
-    assert patched["alerts"] == []
+    assert problems.reported == []
 
 
 # ── _coverage_recovery_directive ─────────────────────────────────────────────
