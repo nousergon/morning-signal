@@ -132,6 +132,46 @@ def test_episodes_from_before_the_archive_go_into_it_and_nothing_else_does(env, 
     s3.delete_object(Bucket=BUCKET, Key=f"archive/{STEM}.json")
     (_config.EPISODES_DIR / f"{STEM}.llm_decision.json").write_text('{"model": "m"}')
     (_config.EPISODES_DIR / "2026-05-13-am.json").write_text("")
+    (_config.EPISODES_DIR / "2026-05-12.json").write_text(
+        json.dumps({"date": "2026-05-12", "audio_file": "2026-05-12.mp3"}, indent=2)
+    )
+    (_config.EPISODES_DIR / "2026-05-12.mp3").write_bytes(b"old audio, without a script")
     _run(ge, monkeypatch, "--publish-only")
     kept = s3.list_objects_v2(Bucket=BUCKET, Prefix="archive/")["Contents"]
-    assert [o["Key"] for o in kept] == [f"archive/{STEM}.json"]
+    assert [o["Key"] for o in kept] == ["archive/2026-05-12.json", f"archive/{STEM}.json"]
+
+    (_config.EPISODES_DIR / "2026-05-13-am.json").unlink()
+    before = _files()
+    for folder in (_config.EPISODES_DIR, _config.SCRIPTS_DIR):
+        shutil.rmtree(folder)
+    _run(ge, monkeypatch, "--publish-only")
+    assert _files() == {k: v for k, v in before.items() if "llm_decision" not in k}
+
+
+@mock_aws
+def test_a_later_published_take_replaces_an_earlier_one_in_the_archive(env, monkeypatch, tmp_path):  # noqa: F811
+    """At the upgrade, the machine with the older take may run first."""
+    ge, _, _ = env
+    s3 = _bucket()
+    _run(ge, monkeypatch)
+    older = s3.get_object(Bucket=BUCKET, Key=f"archive/{STEM}.json")["Body"].read()
+    _next_take(ge, monkeypatch, "A new take.", b"new audio")
+    _run(ge, monkeypatch, "--force")
+    newer = s3.get_object(Bucket=BUCKET, Key=f"archive/{STEM}.json")["Body"].read()
+    s3.put_object(Bucket=BUCKET, Key=f"archive/{STEM}.json", Body=older)
+    _run(ge, monkeypatch)
+    assert s3.get_object(Bucket=BUCKET, Key=f"archive/{STEM}.json")["Body"].read() == newer
+
+
+@mock_aws
+def test_a_waiting_take_never_gets_the_audio_of_the_published_one(env, monkeypatch):  # noqa: F811
+    ge, _, calls = env
+    _bucket()
+    _run(ge, monkeypatch)
+    (_config.SCRIPTS_DIR / f"{STEM}.md").write_text("A new take.")
+    path = _config.EPISODES_DIR / f"{STEM}.json"
+    later = {"generated_at": "2099-01-01T00:00:00+00:00", "published_at": None}
+    path.write_text(json.dumps(json.loads(path.read_text()) | later))
+    path.with_suffix(".mp3").unlink()
+    _run(ge, monkeypatch)
+    assert calls == ["llm", "tts"] * 2  # made again, not published with the wrong voice

@@ -92,7 +92,7 @@ EOF
 )"
 ```
 
-The bucket must be publicly readable so podcast apps can fetch the episodes.
+Podcast apps must be able to read these three paths. With an `s3_prefix`, put it before each of them.
 
 ### 4. Verify
 

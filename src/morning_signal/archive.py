@@ -35,14 +35,20 @@ def _have(s3, bucket: str, prefix: str) -> dict[str, tuple[str, str]]:
             if o["Key"].endswith(".json")}
 
 
+def _script(stem: str) -> str:
+    """Empty for an old episode that never had one."""
+    path = _config.SCRIPTS_DIR / f"{stem}.md"
+    return path.read_text() if path.exists() else ""
+
+
 def _local(path: Path) -> dict | None:
     """The episode as this machine has it, or None: no file, a damaged one, or no episode."""
     try:
         meta = json.loads(path.read_text())
-        script = (_config.SCRIPTS_DIR / f"{path.stem}.md").read_text()
+        script = _script(path.stem)
     except (OSError, ValueError):
         return None
-    return {**meta, "script": script} if isinstance(meta, dict) and meta.get("audio_file") and script else None
+    return {**meta, "script": script} if isinstance(meta, dict) and meta.get("audio_file") else None
 
 
 def _body(episode: dict) -> bytes:
@@ -71,18 +77,27 @@ def restore(config: dict) -> None:
         local = _local(path)
         if local and hashlib.md5(_body(local), usedforsecurity=False).hexdigest() == etag:
             continue
-        kept = json.loads(s3.get_object(Bucket=bucket, Key=key)["Body"].read())
-        if local == kept or _take(local) > _take(kept):
+        try:
+            kept = json.loads(s3.get_object(Bucket=bucket, Key=key)["Body"].read())
+            script, take = kept["script"], _take(kept)
+        except (ValueError, KeyError, TypeError) as exc:
+            raise ValueError(f"s3://{bucket}/{key} is damaged: no JSON object with a script") from exc
+        if local == kept:
+            continue
+        if _take(local) > take:
+            if _take(local)[1] and local["script"]:  # else it waits, and goes there once it is published
+                s3.put_object(Bucket=bucket, Key=key, Body=_body(local))
             continue
         log.info(f"  <- s3://{bucket}/{key}")
-        if _take(local)[0] != _take(kept)[0]:
+        if _take(local)[0] != take[0]:
             path.with_suffix(".mp3").unlink(missing_ok=True)  # of another take: fetched below
-        _write(_config.SCRIPTS_DIR / f"{stem}.md", kept.pop("script"))
-        _write(path, json.dumps(kept, indent=2))
+        if script:
+            _write(_config.SCRIPTS_DIR / f"{stem}.md", script)
+        _write(path, json.dumps({k: v for k, v in kept.items() if k != "script"}, indent=2))
     # The feed names the size of the audio.
     for metadata in shown_episodes(config, _config.EPISODES_DIR)[0]:
         audio = metadata.with_suffix(".mp3")
-        if audio.exists():
+        if audio.exists() or not _take(_local(metadata))[1]:  # the bucket's audio is of a published take
             continue
         part = audio.with_name(f".{audio.name}.tmp")
         try:
@@ -98,7 +113,7 @@ def keep(config: dict, stem: str, meta: dict) -> None:
     """Archive one episode that was just published, before this machine calls it so: a failed upload
     leaves it waiting, and the next run repeats it."""
     s3, bucket, prefix = _place(config)
-    episode = {**meta, "script": (_config.SCRIPTS_DIR / f"{stem}.md").read_text()}
+    episode = {**meta, "script": _script(stem)}
     s3.put_object(Bucket=bucket, Key=f"{prefix}archive/{stem}.json", Body=_body(episode))
 
 
