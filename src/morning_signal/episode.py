@@ -232,7 +232,8 @@ def _dry_run_report(config: dict, date: str, edition: str) -> None:
         log.info(f"  {name + ':':<18} {value}")
 
     log.info(f"DRY RUN — would generate {edition.upper()} edition for {date}")
-    show("Model", models.declared_llm_spec(config))
+    model = models.declared_llm_spec(config)
+    show("Model", f"{model.provider}:{model.model}")
     show("S3 bucket", config.get("s3_bucket"))
     show("Feed base URL", config.get("base_url"))
     tts = config.get("tts", {})
