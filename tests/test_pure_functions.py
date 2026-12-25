@@ -1,4 +1,4 @@
-"""Tests for the pure-function surface of generate_episode."""
+"""Tests for the pure-function surface of episode.py and tts.py."""
 
 from __future__ import annotations
 

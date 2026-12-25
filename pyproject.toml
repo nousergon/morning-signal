@@ -59,7 +59,7 @@ dev = [
     "jsonschema>=4.23.0",
 ]
 # Google Chirp3 HD TTS engine (config tts.engine: google). Kept optional so
-# Polly-only installs stay light; tts_google fails loud with an install hint
+# Polly-only installs stay light; tts.py fails loud with an install hint
 # if this extra is absent.
 google = [
     "google-cloud-texttospeech>=2.16.0",
