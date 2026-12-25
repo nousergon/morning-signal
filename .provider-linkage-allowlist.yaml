@@ -15,7 +15,6 @@ entries:
       install must set `llm`, which names a krepis router group (models.py
       raises LLMConfigError otherwise).
     expires: "2027-04-30"
-    tracking: alpha-engine-config-I9295
   - path: src/morning_signal/aws.py
     pattern: "anthropic:env_key"
     reason: >-
@@ -25,7 +24,6 @@ entries:
       LLMConfigError instead of falling back to it. Fleet production addresses
       a krepis router group.
     expires: "2027-04-30"
-    tracking: alpha-engine-config-I9295
   - path: src/morning_signal/aws.py
     pattern: "openrouter:env_key"
     reason: >-
@@ -34,7 +32,6 @@ entries:
       surface. Absent on most installs and never blocks boot; fleet production
       addresses a krepis router group.
     expires: "2027-04-30"
-    tracking: alpha-engine-config-I9295
   - path: tests/conftest.py
     pattern: "anthropic:env_key"
     reason: >-
@@ -42,7 +39,6 @@ entries:
       credential hydration, missing-key errors or a fallback spec. A test
       fixture, not a call site.
     expires: "2027-04-30"
-    tracking: alpha-engine-config-I9295
   - path: tests/test_aws_paths.py
     pattern: "anthropic:env_key"
     reason: >-
@@ -50,7 +46,6 @@ entries:
       credential hydration, missing-key errors or a fallback spec. A test
       fixture, not a call site.
     expires: "2027-04-30"
-    tracking: alpha-engine-config-I9295
   - path: tests/test_aws_paths.py
     pattern: "openrouter:env_key"
     reason: >-
@@ -58,7 +53,6 @@ entries:
       credential hydration, missing-key errors or a fallback spec. A test
       fixture, not a call site.
     expires: "2027-04-30"
-    tracking: alpha-engine-config-I9295
   - path: tests/test_second_pass.py
     pattern: "anthropic:env_key"
     reason: >-
@@ -66,7 +60,6 @@ entries:
       credential hydration, missing-key errors or a fallback spec. A test
       fixture, not a call site.
     expires: "2027-04-30"
-    tracking: alpha-engine-config-I9295
   - path: tests/test_env_loading.py
     pattern: "anthropic:env_key"
     reason: >-
@@ -74,7 +67,6 @@ entries:
       credential hydration, missing-key errors or a fallback spec. A test
       fixture, not a call site.
     expires: "2027-04-30"
-    tracking: alpha-engine-config-I9295
   - path: tests/test_llm_fallback.py
     pattern: "deepseek:env_key"
     reason: >-
@@ -82,7 +74,6 @@ entries:
       credential hydration, missing-key errors or a fallback spec. A test
       fixture, not a call site.
     expires: "2027-04-30"
-    tracking: alpha-engine-config-I9295
   - path: tests/test_llm_fallback.py
     pattern: "openrouter:env_key"
     reason: >-
@@ -90,7 +81,6 @@ entries:
       credential hydration, missing-key errors or a fallback spec. A test
       fixture, not a call site.
     expires: "2027-04-30"
-    tracking: alpha-engine-config-I9295
   - path: tests/test_schedule_override.py
     pattern: "anthropic:env_key"
     reason: >-
@@ -98,18 +88,15 @@ entries:
       credential hydration, missing-key errors or a fallback spec. A test
       fixture, not a call site.
     expires: "2027-04-30"
-    tracking: alpha-engine-config-I9295
   - path: tests/test_news_context.py
     pattern: "anthropic:sdk_client"
     reason: >-
       Test-only: imports the SDK's `Usage` type, so that a mocked reply has the
       real fields. No client is made.
     expires: "2027-04-30"
-    tracking: alpha-engine-config-I9295
   - path: tests/test_orchestration.py
     pattern: "anthropic:sdk_client"
     reason: >-
       Test-only: imports the SDK's `Usage` type, so that a mocked reply has the
       real fields. No client is made.
     expires: "2027-04-30"
-    tracking: alpha-engine-config-I9295

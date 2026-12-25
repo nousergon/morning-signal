@@ -54,9 +54,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A `--force` remake that failed could stop the next day's episode.** The new script replaced the published one before its audio existed, and a remake that waited for its publish was compared with the live feed as if it were lost. Now the script and the audio of an episode change together, once both are complete; until then the new script waits as `scripts/<date>-<edition>.md.new`. `--force --script-only` leaves a finished episode alone in the same way. Every episode that waits for publication goes out with the next publish, whatever day it is from, may be shorter than its live version, and is then verified and recorded as published.
 - **`preview FILE` ignored its file when the settings came from `MORNING_SIGNAL_CONFIG`, when the prompts came from S3, and on weekends.** The file now wins everywhere.
 
-- **A failed publish was never retried, and the watchdog could not see a stale feed** (alpha-engine-config-I12901, audit 2026-10-30 PROD-05). `save_metadata` wrote `audio_file` before `publish_to_s3` ran, and the front-door dedup treated any metadata with audio as a finished episode. A publish that failed once was therefore skipped by every later run. Episode metadata now records generation (`published_at: null`) separately from delivery. The delivery checkpoint is set only after `verify_publication` confirms that the published `feed.xml` carries an item for that date and edition and that its enclosure object exists and is non-empty. An episode that was generated but never verified resumes publication from its existing MP3 on the next ordinary run, with no script or TTS call. That covers failures at MP3 upload, at feed upload and at verification. `--no-publish`, `--script-only` and `--publish-only` keep their meaning: `--publish-only` also checkpoints a pending episode once verified. Metadata writes are atomic. Metadata written before this change, with no `published_at` key, counts as published. The watchdog now also runs `check_feed_delivers`, so a fresh MP3 behind a missing, malformed or old feed exits 1.
+- **A failed publish was never retried, and the watchdog could not see a stale feed**. `save_metadata` wrote `audio_file` before `publish_to_s3` ran, and the front-door dedup treated any metadata with audio as a finished episode. A publish that failed once was therefore skipped by every later run. Episode metadata now records generation (`published_at: null`) separately from delivery. The delivery checkpoint is set only after `verify_publication` confirms that the published `feed.xml` carries an item for that date and edition and that its enclosure object exists and is non-empty. An episode that was generated but never verified resumes publication from its existing MP3 on the next ordinary run, with no script or TTS call. That covers failures at MP3 upload, at feed upload and at verification. `--no-publish`, `--script-only` and `--publish-only` keep their meaning: `--publish-only` also checkpoints a pending episode once verified. Metadata writes are atomic. Metadata written before this change, with no `published_at` key, counts as published. The watchdog now also runs `check_feed_delivers`, so a fresh MP3 behind a missing, malformed or old feed exits 1.
 
-- **Episode scripts had no length floor** (alpha-engine-config-I11831). A
+- **Episode scripts had no length floor**. A
   near-empty script that passed the tool-call, grounding and topic guards went
   straight to TTS/publish and was announced with the same check mark as a full
   episode (2026-09-21: ~200 words aired as 53 seconds). `generate_script` now
@@ -91,7 +91,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   response, and nothing caught it: the content-grounding guards that would
   normally reject a hollow script are the exact guards this path skips
   (zero searches/citations is *expected* here by construction). Root-caused
-  live 2026-08-19 against the production box (`i-09b539c844515d549`) —
+  live 2026-08-19 against the production box —
   `script_chars` in every `{date}-am.llm_decision.json` since 2026-08-13 was
   198-911 (normal: 3,000-15,000). Fixed at two layers: (1) the `complete()`
   degrade path now explicitly tells the model it has no tools and to use
@@ -117,12 +117,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   krepis' dataclass forces to always be a truthy int, so the `or` never
   once fell through, and `resolve_group_spec` never once deferred to the
   registry's row for whichever model the `llm` group resolves to. Same bug
-  as crucible-evaluator's Director (alpha-engine-config-I6396): a call-site
+  as crucible-evaluator's Director: a call-site
   literal silently wins over the registry-owned budget
   (model-router-policy §2), with no warning and no trace in any log. The
   krepis `high` group currently resolves to DeepSeek V4 Pro Max, a
   reasoning model — `max_tokens` bounds reasoning AND content from one
-  shared pool (alpha-engine-config-I6901), so a budget sized for a
+  shared pool, so a budget sized for a
   non-reasoning answer can starve content generation entirely. `max_tokens`
   in `config.yaml` is now an explicit opt-in override on the router path;
   leaving it unset lets krepis use the registry's row. The direct-Anthropic
