@@ -183,7 +183,7 @@ def test_script_match_is_case_insensitive():
     assert unmet_required_topics(searches, topics, script="...TRUMP posted...") == []
 
 
-# ── citations fallback (config#1659 Phase B: query-less transports) ─────────
+# ── citations fallback (query-less transports) ─────────
 
 
 def test_empty_searches_with_no_citations_is_unmet():

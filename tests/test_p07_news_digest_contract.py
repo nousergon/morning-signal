@@ -1,10 +1,7 @@
-"""Consumer contract test — data-collector plan P-07 (alpha-engine-config-I10870), D36.
+"""Consumer contract test.
 
 Pinned copy of nousergon-data's ``contracts/news_digest_daily.schema.json`` lives at
-``tests/contracts/news_digest_daily.schema.json`` here (mirrors the metron
-``tests/test_p07_crypto_holdings_contract.py`` / crucible
-``tests/contracts/inst_ownership.schema.json`` precedent from the same P-07 batch,
-nousergon-data-PR1747) — morning-signal never imports nousergon-data; the versioned
+``tests/contracts/news_digest_daily.schema.json`` here: morning-signal never imports nousergon-data; the versioned
 JSON Schema IS the coupling.
 
 This is the HIGHEST-VALUE consumer pin in the batch: ``news_context.py::

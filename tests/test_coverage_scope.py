@@ -1,6 +1,6 @@
 """The coverage gate's *scope* is asserted here, not only its number.
 
-repository-baseline-policy.md §4.2 C5: the way a coverage gate stops being
+The way a coverage gate stops being
 honest is by narrowing what it measures rather than by lowering the number —
 which reads as an improvement in every report. Measured on symposion, removing
 one flag moved the reported figure from 34.76% to 92.36% with no new test code.
@@ -25,8 +25,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 PYTEST_INI = REPO_ROOT / "pytest.ini"
 PACKAGE_ROOT = REPO_ROOT / "src" / "morning_signal"
 
-#: The floor may be RAISED here as coverage improves. Lowering it is a policy
-#: amendment (repository-baseline-policy.md §4.2 C3), not a code change.
+#: The floor may be RAISED here as coverage improves. Lowering it needs
+#: the owner's decision, not a code change.
 MINIMUM_FLOOR = 92
 
 
@@ -53,7 +53,7 @@ def test_coverage_floor_is_enforced_and_never_lowered() -> None:
     assert int(found[0]) >= MINIMUM_FLOOR, (
         f"coverage floor {found[0]} is below the ratchet {MINIMUM_FLOOR}. "
         "A floor is raised as coverage improves and never lowered to make a "
-        "change pass (repository-baseline-policy.md §4.2 C3)."
+        "change pass."
     )
 
 

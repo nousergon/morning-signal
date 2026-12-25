@@ -1,5 +1,5 @@
-# .provider-linkage-allowlist.yaml — pre-cleared provider-linkage matches
-# (alpha-engine-config-I9295). Schema: nousergon-lib
+# .provider-linkage-allowlist.yaml — pre-cleared provider-linkage matches.
+# Schema: nousergon-lib
 # scripts/provider_linkage_guard.py::load_allowlist. Measured 2026-10-30 on
 # main with --include-dist: 58 matches, 47 of them tests. Fleet production
 # addresses a krepis router group; the src/ entries serve the self-hosted

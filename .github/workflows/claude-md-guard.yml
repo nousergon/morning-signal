@@ -4,7 +4,7 @@ name: CLAUDE.md guard
 # CLAUDE.md symlink) is committed to this public repo, or is not gitignored.
 # Both carry infra/IP-structure detail that must not be public (2026-03-22
 # decision). Logic lives in the fleet chokepoint: nousergon-lib
-# claude-md-guard.yml. Wired here by alpha-engine-config-I8049 (public repos outside the roster).
+# claude-md-guard.yml.
 
 on:
   push:

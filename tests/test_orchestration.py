@@ -487,7 +487,7 @@ def test_generate_script_zero_search_allowed_when_guard_disabled(fresh_ge_module
 def test_generate_script_publishes_with_alert_when_required_topic_unmet(
     fresh_ge_module, tmp_path
 ):
-    """Degraded-coverage policy (2026-06-26): an uncovered required search
+    """Degraded-coverage policy: an uncovered required search
     topic is a quality defect, NOT grounds to withhold the episode. The
     DEFAULT behaviour is publish-anyway + report a problem
     naming the uncovered topics — never raise. The global search floor was

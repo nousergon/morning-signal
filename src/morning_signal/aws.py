@@ -108,8 +108,7 @@ def _load_config_and_prompts(fetch, tmpdir: Path, ssm_region: str) -> None:
 
     # Weekend prompt is optional in S3 — if missing (rollout window where the
     # object hasn't been pushed yet), fall back to the weekday prompt with a
-    # WARN log so non-trading-day editions don't hard-fail. Operator should
-    # ``./sync.sh`` from alpha-engine-config to push the weekend prompt to S3.
+    # WARN log so non-trading-day editions don't hard-fail.
     prompt_weekend_path = tmpdir / "prompt_weekend.md"
     weekend_text = fetch_s3_optional(f"{prompts_prefix}prompt_weekend.md")
     if weekend_text is not None:

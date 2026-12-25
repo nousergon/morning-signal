@@ -121,7 +121,7 @@ def test_cli_watchdog_exits_zero_when_present(aws_env, _stub_bootstrap):
 
 @mock_aws
 def test_cli_watchdog_exits_one_when_fresh_mp3_is_not_in_the_feed(aws_env, _stub_bootstrap):
-    """A fresh MP3 behind an old feed is undelivered (alpha-engine-config-I12901)."""
+    """A fresh MP3 behind an old feed is undelivered."""
     from typer.testing import CliRunner
     from morning_signal.cli import app
 

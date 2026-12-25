@@ -39,16 +39,15 @@ ROADMAP.md
 implementation-plan-*.md
 private/
 
-# IAM policy staging (local review/scratch only). Canonical version-tracked
-# source of truth is the PRIVATE alpha-engine-config repo at
-# apps/morning-signal/iam/ — account-scoped IAM is kept out of this public repo.
+# IAM policy staging (local review/scratch only). Account-scoped
+# IAM is kept out of this public repo.
 .iam-staging/
 
-# CLAUDE.md — LLM-specific config must not be tracked (config#2581)
+# CLAUDE.md — LLM-specific config must not be tracked
 /CLAUDE.md
 
 # Agent operating instructions — local-only.
-# nous-ergon-ops/policies/repository-tiering-policy.md §5.3: these describe how WE
+# These describe how WE
 # work, not how a contributor gets started. Contributor-facing guidance belongs in
 # CONTRIBUTING.md. Public repos keep these out of git by default.
 /AGENTS.md

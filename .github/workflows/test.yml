@@ -10,7 +10,7 @@ on:
   # krepis added a required `callsite_id` argument, this repo floated it on an
   # open `>=` range, and the suite broke on a tree nobody had touched. `main`
   # last ran CI on 2026-07-27 simply because nothing was pushed — while
-  # `publish.yml` kept shipping to PyPI from that same tree (morning-signal-I132).
+  # `publish.yml` kept shipping to PyPI from that same tree.
   #
   # A daily run is the smallest cadence that turns "broken and invisible" into
   # "broken and dated", matching pip-audit.yml's reasoning in this repo.
@@ -85,7 +85,7 @@ jobs:
       - name: Run pytest with coverage
         run: pytest
 
-      # repository-baseline-policy.md §5.1 — a badge whose value is written by
+      # A badge whose value is written by
       # a human is forbidden: it renders identically to a real one and becomes
       # false the moment reality moves without anyone editing a file. This repo
       # carried a hand-set `coverage-96%` badge while the suite measured

@@ -1,4 +1,4 @@
-"""Generation and verified delivery are separate checkpoints (alpha-engine-config-I12901).
+"""Generation and verified delivery are separate checkpoints.
 
 A failure at any publish cut point (MP3 upload, feed upload, verification)
 leaves the episode `generated`; the next ordinary run resumes publication

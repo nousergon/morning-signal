@@ -1,6 +1,6 @@
 name: cost-gate
 
-# alpha-engine-config-I11228 deliverable 2 — pre-merge cost gate.
+# Pre-merge cost gate.
 #
 # Runs `nousergon-cost-gate` (nousergon_lib.cost_gate, nousergon-lib
 # v0.124.142) over the PR's diff: a change that adds a billable capability,

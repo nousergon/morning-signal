@@ -1,7 +1,6 @@
 name: pip-audit
 
 # Blocking dependency-vulnerability gate on morning-signal's own declared deps.
-# alpha-engine-config#2530 (fleet pip-audit standardization).
 
 on:
   push:
@@ -10,9 +9,7 @@ on:
     branches: [main]
   schedule:
     # Daily at 14:00 UTC — CVE feeds publish on a rolling cadence; daily
-    # is the smallest cadence that's actually useful (mirrors mnemon's
-    # pip-audit.yml and nousergon-lib's/krepis's/vires's/telos's, all
-    # config#2530).
+    # is the smallest cadence that's actually useful.
     - cron: "0 14 * * *"
   workflow_dispatch:
 

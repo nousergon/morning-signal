@@ -207,7 +207,7 @@ def test_step_write_config_unknown_preset_falls_back_to_blank(tmp_path):
     assert (tmp_path / "prompt.md").exists()
 
 
-# step_save_anthropic_key retired (alpha-engine-config-I9306): no
+# step_save_anthropic_key retired: no
 # direct-provider credential is collected or persisted any more — see
 # step_check_router above.
 

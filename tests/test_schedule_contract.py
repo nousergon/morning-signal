@@ -1,7 +1,7 @@
 """Cross-repo contract tests for the schedule manifest (v1).
 
 The manifest is a PRODUCT CONTRACT between the console schedule editor
-(alpha-engine-dashboard ``loaders/morning_signal_schedule.py``, producer)
+(producer)
 and this repo (``schedule_override.py``, consumer). Both repos carry an
 IDENTICAL dependency-free validator and IDENTICAL fixture files under
 ``tests/fixtures/schedule/``; each side's contract test runs its copy

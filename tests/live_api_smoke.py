@@ -9,9 +9,7 @@ incident (HTTP 400 "This model does not support assistant message prefill.
 The conversation must end with a user message.") slipped past CI because
 mocked tests can't see the server-tool ⊥ assistant-prefill constraint.
 
-Retired the live network dispatch here on 2026-08-29 (Brian ruling: "we
-shouldn't be using the anthropic api at all" — the direct-Anthropic API
-budget is $0; morning-signal-I165 / model-router-policy). The live call's
+There is no live call here. Its
 marginal value over a static check was narrow — proving the ANTHROPIC
 SERVER also accepts the shape, on top of the shape already being
 schema-valid — and not worth funding an Anthropic API key + a per-PR

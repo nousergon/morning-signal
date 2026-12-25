@@ -4,10 +4,8 @@ name: Live API Smoke
 # suite cannot see (e.g. the 2026-05-26 server-tool ⊥ assistant-prefill
 # HTTP 400 that slipped past CI because tests mock messages.create()).
 #
-# Retired the live network dispatch to Anthropic on 2026-08-29 (Brian
-# ruling: "we shouldn't be using the anthropic api at all" — direct-
-# Anthropic API budget is $0; morning-signal-I165). tests/live_api_smoke.py
-# now builds the exact production payload shape and runs
+# No call to Anthropic: tests/live_api_smoke.py
+# builds the exact production payload shape and runs
 # krepis.anthropic_payload.validate_payload against it — a static,
 # deterministic, offline check that already covers the 2026-05-26 incident
 # class (that validator is the SAME producer-side chokepoint the krepis

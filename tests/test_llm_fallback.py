@@ -1,17 +1,17 @@
-"""Tests for the primary / fallback cascade (config#1659, retired to a
-compelled-route-only shape by alpha-engine-config-I6980).
+"""Tests for the primary / fallback cascade.
+
 
 When the primary ``llm`` spec's own attempt (first pass + self-heal
 recovery) either hard-fails (content-grounding verification) or silently
 produces no usable content — a real, live-verified failure mode for
 reasoning-capable models, 2026-07-06 — ``generate_script`` falls through to
-ONE fresh attempt on the configured ``fallback_llm``. As of I6980,
+ONE fresh attempt on the configured ``fallback_llm``.
 ``fallback_llm`` MUST name a krepis router group (same shape as ``llm``) and
 is resolved through the identical ``_resolve_router_group`` path — it is no
 longer a hardcoded provider slug, and there is no longer a silent
 direct-Anthropic default when it is unset or a tier-3 forced-search
 last-resort when it also fails. A compound failure of both configured tiers
-now fails closed (`model-router-policy` §5.3) rather than getting a third
+now fails closed rather than getting a third
 attempt: no episode, and the run fails.
 
 Every call also writes a ``{date}-{edition}.llm_decision.json`` recording
@@ -104,8 +104,7 @@ def _client_factory(plan):
     return _FakeClient
 
 
-#: A ``fallback_llm`` router-group config value — as of alpha-engine-config
-#: I6980, `resolve_fallback_spec` requires this shape (same as `llm`) and
+#: A ``fallback_llm`` router-group config value — `resolve_fallback_spec` requires this shape (same as `llm`) and
 #: raises when it is unset or names a bare provider. Group name is
 #: arbitrary; the resolution mock below is what decides what it resolves to.
 _FALLBACK_GROUP = "med"
@@ -151,7 +150,7 @@ def _base_config(**overrides):
         "web_search_max_uses": 20,
         "min_grounding_citations": 1,
         # Fake scripts here are a few words; the length floor
-        # (alpha-engine-config-I11831) has its own tests at the bottom.
+        # has its own tests at the bottom.
         "min_script_words": 0,
     }
     cfg.update(overrides)
@@ -236,10 +235,9 @@ def test_falls_back_when_primary_has_no_search_results(monkeypatch, tmp_path):
 
 
 def test_hard_aborts_when_both_primary_and_fallback_fail(monkeypatch, tmp_path, caplog):
-    """model-router-policy §5.3: a total compelled-path loss (here, both
+    """A total compelled-path loss (here, both
     configured tiers producing no usable content) fails closed —
-    an ERROR line, no episode. Closes-when criterion #3 of alpha-engine-config
-    I6980."""
+    an ERROR line, no episode."""
     monkeypatch.setattr(script_writer._config, "EPISODES_DIR", tmp_path)
     _mock_group_resolver(monkeypatch, {
         _FALLBACK_GROUP: _compelled_edge("anthropic", "claude-haiku-4-5"),
@@ -270,24 +268,18 @@ def test_hard_aborts_when_both_primary_and_fallback_fail(monkeypatch, tmp_path, 
     assert "no episode today" in caplog.text
 
 
-# ── Fail-closed contract (alpha-engine-config-I6980) ─────────────────────
+# ── Fail-closed contract ─────────────────────
 #
-# The tier-3 forced-search Anthropic last-resort (morning-signal-I118,
-# 2026-07-16) is RETIRED: its whole value was a deterministic ``tool_choice``
-# force, an Anthropic-only transport capability, which coupled a
-# grounding-quality guarantee to a direct-provider call — exactly the
-# pattern this issue exists to end (direct-Anthropic is also a $0 budget
-# line, 2026-07-17 ruling). These tests exercise what replaces it: a
-# compound failure of both configured tiers now fails closed
-# (model-router-policy §5.3) rather than getting a third attempt.
+# There is no third attempt: when both configured tiers fail, the run fails
+# closed instead of calling a provider directly.
 
 
 def test_fallback_llm_naming_a_bare_provider_is_refused(monkeypatch, tmp_path):
-    """model-router-policy §5.2 permits only a registry-derived route; a
+    """Only a registry-derived route is allowed: a
     bare provider slug in ``fallback_llm`` is refused OUTRIGHT — it must
     never reach an ``LLMClient`` call at all, matching the 2026-08-09..12
     incident where this exact shape served direct OpenRouter on every
-    episode. Deliverable #1 of alpha-engine-config-I6980."""
+    episode."""
     monkeypatch.setattr(script_writer._config, "EPISODES_DIR", tmp_path)
     plan = {
         "openrouter": [
@@ -508,7 +500,7 @@ def test_router_group_resolves_to_the_authenticated_edge(monkeypatch, tmp_path):
     `provider: litellm` in config means "the krepis `high` group"; what must
     reach `LLMClient` is the EDGE — `provider=litellm_proxy` with the edge's
     base_url and this consumer's credential name. Resolving it to the
-    in-process Router instead is alpha-engine-config-I6367's forbidden
+    in-process Router instead is the forbidden direct
     linkage, and is what production silently did until 2026-08-08.
     """
     monkeypatch.setattr(script_writer._config, "EPISODES_DIR", tmp_path)
@@ -560,7 +552,7 @@ def test_router_group_resolves_to_the_authenticated_edge(monkeypatch, tmp_path):
 def test_unresolvable_router_group_falls_back_and_alerts(monkeypatch, tmp_path):
     """Resolution failing is a DEPLOYMENT failure, not a provider one.
 
-    R20 (`model-router-policy`) says a failed resolution fails closed rather
+    A failed resolution fails closed rather
     than falling through to a default endpoint or an ambient key. Closed here
     means: do not call the group at all, run the configured fallback, and say
     so — the same treatment a primary that was never installed gets, because
@@ -620,7 +612,7 @@ def test_group_resolving_to_a_direct_provider_is_refused(monkeypatch, tmp_path):
     krepis skips the `litellm_proxy` route when its health probe fails or this
     consumer's credential does not resolve, and continues down the chain to a
     direct entry — for `high`, OpenRouter. Accepting that would reproduce the
-    exact linkage alpha-engine-config-I6367 forbids, while looking like a
+    forbidden direct linkage, while looking like a
     working migration.
     """
     monkeypatch.setattr(script_writer._config, "EPISODES_DIR", tmp_path)
@@ -672,7 +664,7 @@ def test_router_group_primary_succeeds_via_complete(monkeypatch, tmp_path):
     web search, so grounding comes from the pre-fetched news_context digest.
     Was `test_litellm_primary_succeeds_via_complete`, asserting
     `used_provider == "litellm"` — the in-process Router. That assertion
-    locked in the linkage alpha-engine-config-I6367 forbids; the degrade
+    locked in the forbidden direct linkage; the degrade
     behaviour it was really testing is what survives here.
     """
     monkeypatch.setattr(script_writer._config, "EPISODES_DIR", tmp_path)
@@ -717,7 +709,7 @@ def test_router_group_primary_succeeds_via_complete(monkeypatch, tmp_path):
 
 def test_tool_call_hallucination_on_no_search_transport_falls_back(monkeypatch, tmp_path):
     """Root cause, live 2026-08-19: every AM episode since the litellm_proxy
-    migration (2026-08-13) aired 198-911 chars of unexecuted tool-call XML
+    migration aired 198-911 chars of unexecuted tool-call XML
     instead of a script. The prompt tells the model to call ``web_search``;
     complete() (the no-server-side-search degrade path) attaches no tools,
     so the model hallucinates one — and the content-grounding guards that
@@ -1072,7 +1064,7 @@ def test_status_is_read_from_the_attribute_not_only_the_message():
 
 
 def test_the_registry_derived_egress_proxy_degrade_is_ACCEPTED(monkeypatch, tmp_path):
-    """`model-router-policy` §5.2's degraded route is not a violation.
+    """The degraded route is not a violation.
 
     When the edge's health probe fails, krepis walks the group's chain to the
     next registry entry `reachable_from` this context. MEASURED 2026-08-12 for
@@ -1135,7 +1127,7 @@ def test_a_direct_provider_route_is_still_refused(monkeypatch, tmp_path):
     """The boundary the change above must not have moved.
 
     `egress_proxy` is compelled; `openrouter` is not. Widening to "any route
-    krepis returns" would have re-admitted the alpha-engine-config-I6367
+    krepis returns" would have re-admitted the direct
     linkage under a new name.
     """
     monkeypatch.setattr(script_writer._config, "EPISODES_DIR", tmp_path)
@@ -1158,7 +1150,7 @@ def test_a_direct_provider_route_is_still_refused(monkeypatch, tmp_path):
 
 
 class TestRouterPathDoesNotShadowTheRegistryBudget:
-    """`max_tokens` is a registry-owned parameter (model-router-policy §2).
+    """`max_tokens` is a registry-owned parameter.
 
     Until fixed, `_resolve_router_group` passed
     `spec.max_tokens or config.get("max_tokens", 4096)` to
@@ -1171,11 +1163,8 @@ class TestRouterPathDoesNotShadowTheRegistryBudget:
     reasoning model) was silently shadowed by this repo's own default on
     every single router call.
 
-    Live-verified 2026-08-17 (alpha-engine-config, filed alongside this fix):
-    identical to crucible-evaluator's Director bug
-    (alpha-engine-config-I6396, crucible-evaluator#176) — "the call site's
-    max_tokens=8000 shadowed the registry budget" — and to the reasoning-
-    model budget-starvation class generally (alpha-engine-config-I6901):
+    Live-verified 2026-08-17: "the call site's
+    max_tokens=8000 shadowed the registry budget". For a reasoning model
     max_tokens bounds reasoning AND content from one shared pool, so a
     budget sized for a non-reasoning answer can return a fully-billed EMPTY
     response.
@@ -1209,7 +1198,7 @@ class TestRouterPathDoesNotShadowTheRegistryBudget:
             f"_resolve_router_group passed max_tokens={seen['max_tokens']!r} "
             "to resolve_group_spec with no operator override configured — "
             "this shadows the registry's row for the resolved model instead "
-            "of deferring to it, resurrecting the Director/I6901 bug class."
+            "of deferring to it."
         )
 
     def test_an_explicit_operator_override_still_reaches_the_resolver(
@@ -1251,7 +1240,7 @@ def test_unset_llm_on_self_hosted_deployment_uses_the_legacy_anthropic_default(
     `llm` configured MUST keep the pre-migration literal default: those
     installs have no krepis, no router, and no registry to derive a route
     from, so a hardcoded direct-Anthropic spec is correct there, not a
-    model-router-policy violation (see `_anthropic_default_spec`'s
+    violation (see `_anthropic_default_spec`'s
     docstring)."""
     monkeypatch.delenv("MORNING_SIGNAL_USE_SSM", raising=False)
     cfg = {"claude_model": "claude-haiku-4-5", "max_tokens": 111}
@@ -1266,8 +1255,8 @@ def test_unset_llm_on_self_hosted_deployment_uses_the_legacy_anthropic_default(
 def test_unset_llm_on_nous_ergon_deployment_fails_closed(monkeypatch):
     """`MORNING_SIGNAL_USE_SSM=1` (Nous Ergon's own deployment) with no `llm`
     configured is a deploy defect, not an absent user choice — production's
-    SSM config-yaml always sets `llm`. model-router-policy §5.2/R20 forbids
-    defaulting a compelled call site to a hardcoded direct-provider slug, so
+    SSM config-yaml always sets `llm`. A deployed
+    call site may never default to a hardcoded direct-provider slug, so
     this MUST raise rather than silently reach for the OSS legacy default
     (which would spend on the $0-budget Anthropic route unannounced)."""
     monkeypatch.setenv("MORNING_SIGNAL_USE_SSM", "1")
@@ -1290,7 +1279,7 @@ def test_configured_llm_wins_over_the_ssm_fail_closed_check(monkeypatch):
     assert spec.model == "med"
 
 
-# ── min_script_words length floor (alpha-engine-config-I11831) ───────────────
+# ── min_script_words length floor ───────────────
 
 
 def _words(n):

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Publish the coverage figure CI just measured as a shields.io endpoint document.
 #
-# repository-baseline-policy.md §5.1: a badge whose value is written by a human
+# A badge whose value is written by a human
 # is forbidden — it renders identically to a real one, so a reader cannot tell
 # them apart, and it becomes false the moment reality moves without anyone
 # editing a file. This repo carried a hand-set `coverage-96%` badge while the

@@ -2,7 +2,7 @@ name: Provider direct-linkage guard
 
 # Reusable-workflow caller: see the header comment in nousergon/nousergon-lib's
 # own provider-linkage-guard.yml for the full rationale. Wired here by the
-# fleet coverage rollout (alpha-engine-config-I9295). Measured 2026-10-30
+# fleet coverage rollout. Measured 2026-10-30
 # against this repo's main with --include-dist: 58 matches, all pre-cleared in
 # .provider-linkage-allowlist.yaml with a reason and an expiry. A new direct
 # provider linkage fails this check from day one instead of going undetected.

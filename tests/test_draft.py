@@ -1,5 +1,5 @@
-"""Unit tests for the provider-agnostic behavior of ``script_writer._draft``
-(config#1659 Phase B re-key).
+"""Unit tests for the provider-agnostic behavior of ``script_writer._draft``.
+
 
 Two behaviors added on top of the existing Anthropic-only contract:
 

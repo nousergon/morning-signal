@@ -173,9 +173,7 @@ def test_maybe_load_from_ssm_fetches_and_overrides_paths(
 def test_maybe_load_from_ssm_tolerates_missing_anthropic_key(
     fresh_ge_module, aws_env, monkeypatch
 ):
-    """2026-08-29: the Anthropic key moved from a REQUIRED `fetch()` to an
-    optional one — Brian's ruling sets the direct-Anthropic API budget to
-    $0, and production generation is meant to be served by the krepis
+    """The Anthropic key is optional: production generation is served by the krepis
     router (``llm`` config key), which holds its own credentials. An
     install with no ``/morning-signal/anthropic-api-key`` SSM parameter
     (router-only, or the parameter deliberately removed once the router
@@ -329,7 +327,7 @@ def test_maybe_load_from_ssm_weekend_optional_falls_back_when_absent_from_s3(
 def test_maybe_load_from_ssm_loads_openrouter_key_when_present(
     fresh_ge_module, aws_env, monkeypatch
 ):
-    """The optional OpenRouter key (config#1659 Phase B / shadow-canary use)
+    """The optional OpenRouter key
     flows into OPENROUTER_API_KEY when the SSM param exists. Not required
     for production generation, which is served by the krepis router (its
     own credentials) once ``llm`` names a router group."""

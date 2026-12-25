@@ -28,7 +28,7 @@ def _hermetic_llm_env(monkeypatch):
 @pytest.fixture(autouse=True)
 def _no_default_script_floor(monkeypatch):
     """Most tests drive ``generate_script`` with one-line fake scripts. Turn the
-    shipped default length floor (alpha-engine-config-I11831) off for them; the
+    shipped default length floor off for them; the
     floor's own tests set ``min_script_words`` explicitly or restore the default.
     ``fresh_ge_module`` reloads ``morning_signal.config`` (which re-runs the
     constant), so it re-applies this after its reload."""
