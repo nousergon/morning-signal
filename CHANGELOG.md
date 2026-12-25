@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 
 - **morning-signal no longer sends messages.** The Telegram notices, `watchdog --notify`, the `notifications` setting, the two Telegram parameters in SSM and the `flow-doctor` dependency are gone. Let the scheduler tell you, for instance with `OnFailure=` in the systemd unit (see `infrastructure/README.md`). An old `config.yaml` with `notifications` still loads, with a warning. A file named by `MORNING_SIGNAL_CONFIG` is refused until the block is removed, which 0.4.0 accepts too, so remove it first.
+- **`python generate_episode.py`, `run.sh` and flags without a subcommand.** Use `morning-signal generate`, with the same flags.
+- `scripts/canary.py`, `scripts/oss_bakeoff.py` and `analyze_searches.py`. `generate --dry-run` checks the settings.
 
 ### Changed
 

@@ -166,11 +166,6 @@ def _episode_state(date_str: str, edition: str) -> str:
     return "generated" if _local_audio(meta).is_file() else "absent"
 
 
-def _existing_episode(date_str: str, edition: str) -> bool:
-    """True if this (date, edition) was generated AND its delivery verified."""
-    return _episode_state(date_str, edition) == "published"
-
-
 def mark_published(config: dict, date_str: str, edition: str, enclosure_url: str) -> None:
     """Set the delivery checkpoint, after verification only: in the archive first, then here."""
     meta = _read_meta(date_str, edition)
@@ -250,10 +245,9 @@ def hours_since_generate_slot(edition: str) -> float:
 # ``__all__`` so static analyzers (CodeQL's py/unused-import, etc.)
 # treat them as intentional re-exports rather than dead imports.
 from morning_signal.aws import _aws_client, _load_runner_session, _maybe_load_from_ssm  # noqa: E402,F401
-from morning_signal.claude import EDITION_LABELS, generate_script, is_non_trading_day, opening_line  # noqa: E402,F401
+from morning_signal.claude import EDITION_LABELS, is_non_trading_day, opening_line  # noqa: E402,F401
 from morning_signal.config import load_config, load_prompt  # noqa: E402,F401
-from morning_signal.publish import publish_to_s3  # noqa: E402,F401
-from morning_signal.tts import _adjust_speed, _chunk_text, _concat_mp3s, synthesize, tts_google, tts_polly  # noqa: E402,F401
+from morning_signal.tts import _adjust_speed, _chunk_text, _concat_mp3s, tts_google, tts_polly  # noqa: E402,F401
 
 __all__ = [
     "EDITION_LABELS",
@@ -265,7 +259,6 @@ __all__ = [
     "_default_date",
     "_default_edition",
     "_episode_stem",
-    "_existing_episode",
     "_load_runner_session",
     "_make_progress",
     "_maybe_load_from_ssm",

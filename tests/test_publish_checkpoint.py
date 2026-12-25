@@ -98,7 +98,7 @@ def test_failed_delivery_resumes_on_the_next_ordinary_run_without_llm_or_tts(env
     assert calls == ["llm", "tts"]
     assert _meta(ge)["published_at"] is None
     assert ge._episode_state(DATE, EDITION) == "generated"
-    assert ge._existing_episode(DATE, EDITION) is False
+    assert ge._episode_state(DATE, EDITION) != "published"
 
     # Ordinary retry: real publish, no regeneration.
     monkeypatch.setattr(ge, "publish_to_s3", _publish.publish_to_s3)
@@ -285,7 +285,7 @@ def test_unfinished_remake_never_stops_the_next_day(published_then_shorter, monk
 
     monkeypatch.setattr(ge, "synthesize", voice)
     _run(ge, monkeypatch, date="2026-05-15")
-    assert ge._existing_episode("2026-05-15", EDITION)
+    assert ge._episode_state("2026-05-15", EDITION) == "published"
 
 
 def test_shorter_remake_whose_publish_failed_goes_out_with_the_next_day(published_then_shorter, monkeypatch):
@@ -298,7 +298,7 @@ def test_shorter_remake_whose_publish_failed_goes_out_with_the_next_day(publishe
     remade = s3.get_object(Bucket=BUCKET, Key=f"episodes/{STEM}.mp3")["Body"].read()
     assert remade == SCRIPTS["short"].encode()  # not the old audio behind the new show notes
     # Published now, so a later loss of its files is refused again.
-    assert ge._existing_episode(DATE, EDITION) and ge._existing_episode("2026-05-15", EDITION)
+    assert ge._episode_state(DATE, EDITION) == "published" and ge._episode_state("2026-05-15", EDITION) == "published"
 
 
 @pytest.mark.parametrize("step", range(5))
@@ -322,7 +322,7 @@ def test_interrupted_remake_never_mixes_old_and_new(published_then_shorter, monk
     script = (_config.SCRIPTS_DIR / f"{STEM}.md").read_text()
     # Committed by the second move, the metadata's: before it the old episode stays, from it on the new one is live.
     assert audio == script == SCRIPTS["short" if step > 1 else "long"]
-    assert ge._existing_episode(DATE, EDITION) and ge._existing_episode("2026-05-15", EDITION)
+    assert ge._episode_state(DATE, EDITION) == "published" and ge._episode_state("2026-05-15", EDITION) == "published"
 
 
 def test_unreadable_live_feed_is_replaced_only_on_demand(live):

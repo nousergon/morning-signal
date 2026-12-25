@@ -50,34 +50,34 @@ def test_chunk_text_handles_punctuation_variants(fresh_ge_module):
 
 
 def test_existing_episode_returns_false_when_missing(fresh_ge_module):
-    assert fresh_ge_module._existing_episode("2099-12-31", "am") is False
+    assert fresh_ge_module._episode_state("2099-12-31", "am") != "published"
 
 
 def test_existing_episode_true_when_json_with_audio(fresh_ge_module, tmp_episodes_dir):
     (tmp_episodes_dir / "2026-05-14-am.json").write_text(
         json.dumps({"date": "2026-05-14", "edition": "am", "audio_file": "/x.mp3"})
     )
-    assert fresh_ge_module._existing_episode("2026-05-14", "am") is True
+    assert fresh_ge_module._episode_state("2026-05-14", "am") == "published"
 
 
 def test_existing_episode_false_when_audio_null(fresh_ge_module, tmp_episodes_dir):
     (tmp_episodes_dir / "2026-05-14-am.json").write_text(
         json.dumps({"date": "2026-05-14", "edition": "am", "audio_file": None})
     )
-    assert fresh_ge_module._existing_episode("2026-05-14", "am") is False
+    assert fresh_ge_module._episode_state("2026-05-14", "am") != "published"
 
 
 def test_existing_episode_false_on_corrupt_json(fresh_ge_module, tmp_episodes_dir):
     (tmp_episodes_dir / "2026-05-14-am.json").write_text("{not valid json")
-    assert fresh_ge_module._existing_episode("2026-05-14", "am") is False
+    assert fresh_ge_module._episode_state("2026-05-14", "am") != "published"
 
 
 def test_existing_episode_is_edition_scoped(fresh_ge_module, tmp_episodes_dir):
     (tmp_episodes_dir / "2026-05-14-am.json").write_text(
         json.dumps({"date": "2026-05-14", "edition": "am", "audio_file": "/x.mp3"})
     )
-    assert fresh_ge_module._existing_episode("2026-05-14", "am") is True
-    assert fresh_ge_module._existing_episode("2026-05-14", "pm") is False
+    assert fresh_ge_module._episode_state("2026-05-14", "am") == "published"
+    assert fresh_ge_module._episode_state("2026-05-14", "pm") != "published"
 
 
 def test_default_edition_morning(fresh_ge_module):

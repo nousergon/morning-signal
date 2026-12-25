@@ -1,32 +1,9 @@
-"""Per-search ``web_search`` telemetry sink for morning-signal episodes.
+"""What the model searched for: one line per search in
+``episodes/{date}-{edition}.searches.jsonl``, and the check that each required topic was
+searched and aired.
 
-Sibling to :mod:`morning_signal.cost_telemetry`: where that module
-captures the *cost* of each ``messages.create`` call, this one captures
-the *content* of each ``web_search`` server-tool invocation inside the
-call — the query Claude issued and the URLs Anthropic returned.
-
-Writes one JSONL line per search to::
-
-    episodes/{date}-{edition}.searches.jsonl
-
-Used to identify high-frequency query patterns and frequently-cited
-domains so they can be replaced with curated RSS feeds or direct
-``web_fetch`` calls (``web_fetch`` is billed at $0/call vs
-``web_search`` at $0.01/call, and tighter source control shrinks the
-search-result token volume that dominates per-edition cost).
-
-The extractor reads ``server_tool_use`` blocks (with
-``name == "web_search"``) and pairs each with its
-``web_search_tool_result`` block by ``tool_use_id``. Errors in either
-the Anthropic SDK shape or the JSONL append are NOT swallowed —
-telemetry that silently degrades has no value.
-
-Per-query telemetry (this sink, ``unmet_required_topics``'s primary
-matching corpus) is an Anthropic-only capability — OpenRouter's
-``openrouter:web_search`` server tool exposes citations, not queries (see
-``krepis.llm_search``). :func:`unmet_required_topics` accepts an optional
-``citations`` fallback so the coverage guard still functions when a
-product is configured onto that transport (config#1659).
+Only Anthropic's transport reports the queries; others report citations, which
+:func:`unmet_required_topics` falls back to.
 """
 
 from __future__ import annotations
@@ -38,36 +15,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from anthropic.types import Message
+    pass
 
 log = logging.getLogger("morning-signal")
-
-
-def extract_searches(msg: "Message") -> list[dict[str, Any]]:
-    """Pair ``server_tool_use`` blocks with their matching
-    ``web_search_tool_result`` and return one dict per search.
-
-    Each dict has shape::
-
-        {
-            "query":        str,           # what the model searched for
-            "urls":         list[str],     # URLs returned by Anthropic
-            "result_count": int,           # len(urls)
-            "error":        str | None,    # error_code if search failed
-        }
-
-    Result ordering matches the order ``server_tool_use`` blocks appear
-    in ``msg.content``. A ``server_tool_use`` with no matching result
-    block (or a result block whose content is an error rather than a
-    list) yields ``urls=[]`` and ``error`` populated.
-    """
-    # Extraction logic was lifted verbatim into the shared krepis library
-    # (2026-07 provider migration) so every consumer parses the Anthropic
-    # search blocks identically; this module keeps the JSONL sink + the
-    # coverage-guard logic, which are morning-signal editorial concerns.
-    from krepis.llm_search import extract_anthropic_search_events
-
-    return [dict(e) for e in extract_anthropic_search_events(msg)]
 
 
 def record_search_events(
@@ -80,9 +30,7 @@ def record_search_events(
     """Append one JSONL line per already-extracted search event to
     ``episodes/{date_str}-{edition}.searches.jsonl``.
 
-    Sink half of :func:`record_searches` — the krepis ``LLMClient`` adapter
-    returns extracted events (``GroundedResult.searches``) directly, so the
-    generation path calls this without re-parsing the response.
+    The caller has them from ``GroundedResult.searches``.
     """
     if not searches:
         return 0
@@ -99,29 +47,6 @@ def record_search_events(
         f"Searches: recorded {len(searches)} queries to {out_path.name}"
     )
     return len(searches)
-
-
-def record_searches(
-    *,
-    msg: "Message",
-    date_str: str,
-    edition: str,
-    episodes_dir: Path,
-) -> int:
-    """Extract per-search queries + URLs from ``msg`` and append one
-    JSONL line per search to ``episodes/{date_str}-{edition}.searches.jsonl``.
-
-    Returns the number of searches recorded (0 if the call did no
-    ``web_search`` at all). Message-based convenience over
-    :func:`extract_searches` + :func:`record_search_events` — kept for
-    callers that hold a raw Anthropic ``Message`` (canary/live-smoke paths).
-    """
-    return record_search_events(
-        searches=extract_searches(msg),
-        date_str=date_str,
-        edition=edition,
-        episodes_dir=episodes_dir,
-    )
 
 
 def unmet_required_topics(

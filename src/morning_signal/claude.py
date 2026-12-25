@@ -12,9 +12,7 @@ falling back to citations (``GroundedResult.citations``) and the normalized
 (OpenRouter's ``openrouter:web_search`` server tool). This is what lets the
 ``llm`` config knob (already the flip surface — see ``resolve_llm_spec``)
 switch production between Anthropic, OpenAI, and OpenRouter models without
-the safety net going dark. The LIVE flip itself stays gated on a ≥2-week
-shadow-canary bakeoff (``scripts/oss_bakeoff.py``) per config#1659's
-closes-when criteria — this module change is the prerequisite, not the flip.
+the safety net going dark.
 """
 
 from __future__ import annotations
@@ -734,23 +732,8 @@ def call_with_grounding_degrade(
     with no server-side web search. Returns the ``GroundedResult``; records
     nothing.
 
-    This is the single definition of *how morning-signal calls a model*, and
-    it is deliberately separate from :func:`_invoke_and_record`, which is that
-    call PLUS the aired episode's telemetry sinks. The split exists because
-    ``scripts/oss_bakeoff.py`` needs the first and must not have the second:
-    a shadow-canary comparison writing into ``episodes/{date}-{edition}.
-    cost.jsonl`` would mix never-published measurement calls into the aired
-    episode's billed-cost record.
-
-    Before this was factored out, the bakeoff had its own copy of the call
-    that was missing the degrade branch entirely — a bare
-    ``complete_grounded``. That divergence was invisible while the production
-    ``llm`` spec was an Anthropic or OpenRouter one (both have server-side
-    search) and became a hard failure the moment the spec moved to a krepis
-    router group (#135, merged 2026-08-02): production degraded correctly and
-    kept airing, while the weekly bakeoff exited 1 from 2026-08-05 onward on
-    ``LLMConfigError``. Two call sites, one of which had the fix, is the bug
-    — so callers get the behaviour and own their own recording.
+    This is the single definition of *how morning-signal calls a model*;
+    :func:`_invoke_and_record` is this call plus the episode's telemetry.
     """
 
     def _call_grounded(*, force: bool) -> GroundedResult:
@@ -967,15 +950,8 @@ def build_episode_request(
     edition: str,
     schedule_entry: dict | None | object = _LOAD_SCHEDULE,
 ) -> dict:
-    """Build everything :func:`generate_script` needs to issue its grounded
-    LLM call, without calling the LLM.
-
-    Factored out (config#1659 Phase B) so a second consumer can replay the
-    EXACT same payload + guard configuration against a different
-    ``ModelSpec`` without duplicating date/edition/schedule/news
-    construction logic — used by ``scripts/oss_bakeoff.py`` (the shadow
-    canary: same episode, prod anthropic spec vs. an openrouter candidate
-    spec, candidate output never published/aired).
+    """Everything :func:`generate_script` needs for its grounded LLM call,
+    built without calling the LLM.
 
     Returns a dict: ``prompt_text``, ``user_content``, ``edition_label``,
     ``weekend``, ``effective_edition``, ``required_topics``,

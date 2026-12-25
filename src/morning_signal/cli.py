@@ -6,11 +6,6 @@ Subcommands:
     subscribe   Print the feed URL + Apple Podcasts deep link
     version     Print the package version
     init        Interactive setup wizard (stub in PR 2; full implementation in PR 3)
-
-The legacy `python generate_episode.py [flags]` entry still works via the
-backward-compat shim at the repo root, which calls `main()` here. That path
-delegates to the `generate` subcommand by default so existing systemd/launchd
-units don't need to change.
 """
 
 from __future__ import annotations
@@ -80,9 +75,7 @@ app = typer.Typer(
     name="morning-signal",
     help="Auto-generated daily briefing podcast: Claude + Polly + S3.",
     # Bare `morning-signal` shows help rather than generating — generation is a
-    # billable side effect (Claude + TTS + S3), so it must be explicit. The
-    # legacy `generate_episode.py` shim keeps its "bare == generate" contract
-    # via _is_legacy_invocation()'s program-name gate.
+    # billable side effect (Claude + TTS + S3), so it must be explicit.
     no_args_is_help=True,
     add_completion=False,
 )
@@ -385,45 +378,9 @@ def init() -> None:
 
 
 def main() -> None:
-    """Entry point for the `morning-signal` console script.
-
-    Also called by the legacy `python generate_episode.py` shim at repo root.
-    When invoked with the legacy single-command argv (no subcommand, just flags
-    like --date / --script-only / etc.), transparently dispatch to `generate`
-    so existing systemd/launchd units stay working.
-    """
+    """Entry point for the `morning-signal` console script."""
     _load_env_files()
-    if _is_legacy_invocation(sys.argv):
-        # Insert 'generate' as the subcommand so typer routes correctly.
-        sys.argv = [sys.argv[0], "generate", *sys.argv[1:]]
     app()
-
-
-def _is_legacy_invocation(argv: list[str]) -> bool:
-    """True if argv should transparently route to the `generate` subcommand.
-
-    Two legacy shapes route to `generate`:
-
-    1. **Flag-only argv** — ``prog [--flag ...]`` with no subcommand (the
-       pre-typer invocation pattern).
-    2. **Bare argv from the `generate_episode.py` shim** — a no-arg
-       ``python generate_episode.py`` whose documented contract is "generate
-       today's episode" (the prod systemd unit historically pointed here). We
-       gate this on the program name: the ``morning-signal`` console script is
-       deliberately NOT treated as legacy on a bare invocation, so a stray
-       ``morning-signal`` shows help (``no_args_is_help``) rather than silently
-       burning a Claude + TTS + S3 episode.
-    """
-    if len(argv) < 2:
-        prog = os.path.basename(argv[0]) if argv else ""
-        return prog == "generate_episode.py"
-    # If argv[1] is a known typer subcommand, it's NOT legacy.
-    if argv[1] in {
-        "generate", "preview", "subscribe", "version", "init", "watchdog",
-        "--help", "-h",
-    }:
-        return False
-    return argv[1].startswith("-")
 
 
 if __name__ == "__main__":

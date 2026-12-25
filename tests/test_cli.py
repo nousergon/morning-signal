@@ -8,7 +8,7 @@ import pytest
 from typer.testing import CliRunner
 
 from morning_signal import config as _config
-from morning_signal.cli import _is_legacy_invocation, app
+from morning_signal.cli import app
 
 
 @pytest.fixture
@@ -145,40 +145,3 @@ def test_preview_overrides_prompt_file_and_runs_script_only(runner, tmp_path, mo
 def test_preview_errors_on_missing_prompt_file(runner, tmp_path):
     result = runner.invoke(app, ["preview", str(tmp_path / "nope.md")])
     assert result.exit_code != 0
-
-
-# ── legacy invocation routing ────────────────────────────────────────────────
-
-
-def test_legacy_invocation_detection_flag_only():
-    assert _is_legacy_invocation(["script.py", "--date", "2026-05-14"]) is True
-    assert _is_legacy_invocation(["script.py", "--script-only"]) is True
-
-
-def test_legacy_invocation_detection_subcommand():
-    assert _is_legacy_invocation(["script.py", "generate"]) is False
-    assert _is_legacy_invocation(["script.py", "preview", "p.md"]) is False
-    assert _is_legacy_invocation(["script.py", "subscribe"]) is False
-
-
-def test_legacy_invocation_detection_help():
-    assert _is_legacy_invocation(["script.py", "--help"]) is False
-    assert _is_legacy_invocation(["script.py", "-h"]) is False
-
-
-def test_legacy_invocation_detection_no_args():
-    # Bare console-script invocation shows help (no_args_is_help), so it is
-    # NOT treated as legacy — generation must be explicit (it's billable).
-    assert _is_legacy_invocation(["script.py"]) is False
-    assert _is_legacy_invocation(["morning-signal"]) is False
-
-
-def test_legacy_invocation_detection_bare_shim_routes_to_generate():
-    # The legacy generate_episode.py shim keeps its documented "bare ==
-    # generate today's episode" contract via the program-name gate.
-    assert _is_legacy_invocation(["generate_episode.py"]) is True
-    assert _is_legacy_invocation(["/home/ec2-user/morning-signal/generate_episode.py"]) is True
-
-
-def test_watchdog_subcommand_not_legacy():
-    assert _is_legacy_invocation(["script.py", "watchdog"]) is False

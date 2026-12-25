@@ -45,13 +45,6 @@ entries:
       length, never its value. Reads no credential for a call.
     expires: "2027-04-30"
     tracking: alpha-engine-config-I9295
-  - path: scripts/oss_bakeoff.py
-    pattern: "openrouter:env_key"
-    reason: >-
-      Operator-run bakeoff script (config#1659 Phase B shadow canary): refuses
-      to start without the key. Not on the production path.
-    expires: "2027-04-30"
-    tracking: alpha-engine-config-I9295
   - path: tests/conftest.py
     pattern: "anthropic:env_key"
     reason: >-
@@ -70,14 +63,6 @@ entries:
     tracking: alpha-engine-config-I9295
   - path: tests/test_aws_paths.py
     pattern: "openrouter:env_key"
-    reason: >-
-      Test-only: sets or deletes the variable with a fake value to exercise
-      credential hydration, missing-key errors or a fallback spec. A test
-      fixture, not a call site.
-    expires: "2027-04-30"
-    tracking: alpha-engine-config-I9295
-  - path: tests/test_canary.py
-    pattern: "anthropic:env_key"
     reason: >-
       Test-only: sets or deletes the variable with a fake value to exercise
       credential hydration, missing-key errors or a fallback spec. A test
@@ -109,22 +94,6 @@ entries:
     expires: "2027-04-30"
     tracking: alpha-engine-config-I9295
   - path: tests/test_llm_fallback.py
-    pattern: "openrouter:env_key"
-    reason: >-
-      Test-only: sets or deletes the variable with a fake value to exercise
-      credential hydration, missing-key errors or a fallback spec. A test
-      fixture, not a call site.
-    expires: "2027-04-30"
-    tracking: alpha-engine-config-I9295
-  - path: tests/test_oss_bakeoff.py
-    pattern: "anthropic:env_key"
-    reason: >-
-      Test-only: sets or deletes the variable with a fake value to exercise
-      credential hydration, missing-key errors or a fallback spec. A test
-      fixture, not a call site.
-    expires: "2027-04-30"
-    tracking: alpha-engine-config-I9295
-  - path: tests/test_oss_bakeoff.py
     pattern: "openrouter:env_key"
     reason: >-
       Test-only: sets or deletes the variable with a fake value to exercise

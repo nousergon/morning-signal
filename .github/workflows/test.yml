@@ -61,7 +61,7 @@ jobs:
       # closed without a gitleaks binary on PATH — its DLP scan runs
       # unconditionally before any request leaves the process, real API key
       # or not. Without this step every test exercising an LLM call path
-      # (test_canary.py, test_claude_recovery.py, test_orchestration.py, ...)
+      # (test_claude_recovery.py, test_orchestration.py, ...)
       # fails with "DLP scan blocked outbound request: gitleaks binary not
       # found on PATH", which is exactly what happened to `main` from
       # 2026-08-19 onward. Mirrors krepis's own test.yml step verbatim (same

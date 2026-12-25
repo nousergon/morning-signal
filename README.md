@@ -44,14 +44,12 @@ Two production deployment styles are supported:
 ```
 morning-signal/
 ├── src/morning_signal/    The engine — episode, claude, tts, feed, aws, publish, cli, … (see ARCHITECTURE.md)
-├── generate_episode.py    Entry-point shim → morning_signal.cli (kept so existing systemd/launchd units keep working)
 ├── prompt.example.md      Example prompt — copy to prompt.md and customize
 ├── config.yaml.example    Configuration template — copy to config.yaml
 ├── artwork.jpg            Podcast cover art (3000×3000 recommended)
 ├── pyproject.toml         Build + dependency manifest (single source of truth)
 ├── ARCHITECTURE.md        Pipeline map + module guide + extension seams
 ├── CONTRIBUTING.md        Dev setup + how to contribute (CODE_OF_CONDUCT.md, SECURITY.md alongside)
-├── analyze_searches.py    Summarize web_search telemetry (top queries + domains)
 ├── tests/                 pytest suite (run via `pytest --cov`)
 ├── prompt.md / prompt_weekend.md   YOUR prompts (gitignored — start from prompt.example.md)
 ├── episodes/              Generated MP3s + metadata JSON (gitignored)
@@ -97,9 +95,9 @@ Podcast apps must be able to read these three paths. With an `s3_prefix`, put it
 ### 4. Verify
 
 ```bash
-.venv/bin/python generate_episode.py --script-only   # Claude only, no TTS, no upload
-.venv/bin/python generate_episode.py --no-publish    # Add TTS, no upload
-.venv/bin/python generate_episode.py                 # Full pipeline
+.venv/bin/morning-signal generate --script-only   # Claude only, no TTS, no upload
+.venv/bin/morning-signal generate --no-publish    # Add TTS, no upload
+.venv/bin/morning-signal generate                 # Full pipeline
 ```
 
 ### 5. Subscribe in Apple Podcasts (or any podcast app)
@@ -142,7 +140,7 @@ WorkingDirectory=/home/ec2-user/morning-signal
 Environment="MORNING_SIGNAL_RUNNER_ROLE_ARN=arn:aws:iam::ACCOUNT_ID:role/morning-signal-runner-role"
 Environment="MORNING_SIGNAL_USE_SSM=1"
 Environment="MORNING_SIGNAL_SSM_REGION=us-east-1"
-ExecStart=/home/ec2-user/morning-signal/.venv/bin/python generate_episode.py
+ExecStart=/home/ec2-user/morning-signal/.venv/bin/morning-signal generate
 TimeoutStartSec=600
 PrivateTmp=true
 ```
@@ -185,24 +183,24 @@ A second evening edition is still supported by the code: add a `OnCalendar=*-*-*
 
 ```bash
 # Default: generate today's edition + publish (edition inferred from clock)
-python generate_episode.py
+morning-signal generate
 
 # Specific edition / date
-python generate_episode.py --edition pm
-python generate_episode.py --date 2026-05-13 --edition am
+morning-signal generate --edition pm
+morning-signal generate --date 2026-05-13 --edition am
 
 # Re-generate an episode that already exists (overrides front-door dedup)
-python generate_episode.py --force
+morning-signal generate --force
 
 # Script only — free; no TTS, no upload
-python generate_episode.py --script-only
+morning-signal generate --script-only
 
 # Generate locally, skip S3
-python generate_episode.py --no-publish
+morning-signal generate --no-publish
 
 # Rebuild feed only (no Claude / TTS call), republish to S3. Fails if the feed then lacks today's episode
 # of this edition; in the afternoon that is pm, so add --edition am if you only air a morning one
-python generate_episode.py --publish-only
+morning-signal generate --publish-only
 ```
 
 ## Customizing your podcast
@@ -265,8 +263,8 @@ cache-create tokens). Rough per-episode figures from production telemetry:
 | **Total** | **~$0.55–0.70** | **~$0.17** |
 
 The biggest lever is the model choice (`claude_model`) and the per-episode
-search ceiling (`web_search_max_uses`) — not the TTS engine. Run `analyze_searches.py` over a few days of
-`episodes/*.searches.jsonl` telemetry to find frequently-repeated queries worth
+search ceiling (`web_search_max_uses`) — not the TTS engine. `episodes/*.searches.jsonl`
+holds every search query, so you can see which ones repeat and are worth
 replacing with curated sources. Add an always-on EC2 t3.micro (~$8/month) if you
 don't already have a host; serverless options (Lambda + EventBridge, Fly
 scheduled Machine) come in cheaper but require a container image: with ffmpeg the
@@ -301,7 +299,7 @@ Contributions are welcome — see [`CONTRIBUTING.md`](CONTRIBUTING.md) for dev s
 
 **Re-publish everything**
 ```bash
-python generate_episode.py --publish-only
+morning-signal generate --publish-only
 ```
 Every publish first compares the new feed with the live one. It uploads nothing and exits 1 if an episode, or any field of one, is missing or smaller than before, for example because `episodes/` is incomplete. If you meant it, add `--force` once. A higher `tts.speed` needs that too, because it shortens every duration. The credentials need `s3:ListBucket` on the bucket: without it S3 answers "denied" instead of "not there" for the first feed.
 
@@ -313,7 +311,7 @@ Nothing to copy. The bucket's `archive/` holds the script and metadata of every 
 
 **Skip a dedup**
 ```bash
-python generate_episode.py --force
+morning-signal generate --force
 ```
 
 ## Releasing to PyPI

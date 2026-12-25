@@ -514,7 +514,7 @@ def run(workdir: Optional[Path] = None) -> int:
     typer.echo("")
     typer.echo("→ Step 3/7: S3 bucket")
     default_bucket = f"morning-signal-{generate_bucket_suffix()}"
-    bucket_name = typer.prompt(f"  Bucket name", default=default_bucket)
+    bucket_name = typer.prompt("  Bucket name", default=default_bucket)
     region = typer.prompt("  Region", default="us-west-2")
     r = step_create_bucket(bucket_name, region)
     typer.echo(f"  {r.message}")
