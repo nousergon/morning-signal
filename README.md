@@ -43,7 +43,7 @@ Two production deployment styles are supported:
 
 ```
 morning-signal/
-├── src/morning_signal/    The engine — episode, claude, tts, feed, aws, publish, cli, … (see ARCHITECTURE.md)
+├── src/morning_signal/    The engine — episode, script, tts, feed, aws, publish, cli, … (see ARCHITECTURE.md)
 ├── prompt.example.md      Example prompt — copy to prompt.md and customize
 ├── config.yaml.example    Configuration template — copy to config.yaml
 ├── artwork.jpg            Podcast cover art (3000×3000 recommended)

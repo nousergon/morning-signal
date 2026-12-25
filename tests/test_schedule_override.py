@@ -4,7 +4,7 @@ Covers ``schedule_override.load_schedule_override`` (disabled -> None with
 zero S3 calls, fail-soft + alert posture, entry/edition matching,
 normalization), the directive/guard builders (incl. the no-``editions``-key
 invariant on the dynamic guard), the applied marker, the
-``claude.generate_script`` wiring (override suppresses config topics,
+``script_writer.generate_script`` wiring (override suppresses config topics,
 extend composes, weekend guard enforcement, zero-behavior-change when
 absent), the ``episode.main`` scheduled-skip guard, and the watchdog's
 scheduled-skip suppression.
@@ -20,7 +20,8 @@ import pytest
 from moto import mock_aws
 
 from morning_signal import aws as _aws
-from morning_signal import claude as _claude
+from morning_signal import models, request
+from morning_signal import script as script_writer
 from morning_signal import config as _config
 from morning_signal import problems
 from morning_signal import schedule_override as so
@@ -335,23 +336,23 @@ def gs_patched(monkeypatch):
     """Stub prompt/news/telemetry/trading-day/alert/marker surfaces around
     generate_script. Returns inspectable state."""
     state = {"applied": [], "weekend": False}
-    monkeypatch.setattr(_claude, "load_prompt", lambda weekend=False: "SYSTEM PROMPT")
-    monkeypatch.setattr(_claude, "load_news_context", lambda config, run_date=None: "")
+    monkeypatch.setattr(request, "load_prompt", lambda weekend=False: "SYSTEM PROMPT")
+    monkeypatch.setattr(request, "load_news_context", lambda config, run_date=None: "")
     monkeypatch.setattr(
-        _claude, "is_non_trading_day", lambda date_str: state["weekend"]
+        request, "is_non_trading_day", lambda date_str: state["weekend"]
     )
-    monkeypatch.setattr(_claude, "record_result_cost", lambda **kw: 0.0)
+    monkeypatch.setattr(script_writer, "record_result_cost", lambda **kw: 0.0)
     monkeypatch.setattr(
-        _claude, "record_search_events",
+        script_writer, "record_search_events",
         lambda **kw: len(kw["searches"]),
     )
-    monkeypatch.setattr(_claude, "capture_llm_call", lambda *a, **kw: False)
+    monkeypatch.setattr(script_writer, "capture_llm_call", lambda *a, **kw: False)
     # krepis LLMClient resolves the provider API key from the environment
     # before consulting the patched anthropic.Anthropic seam.
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-real")
-    monkeypatch.delenv(_claude.LLM_ENV_VAR, raising=False)
+    monkeypatch.delenv(models.LLM_ENV_VAR, raising=False)
     monkeypatch.setattr(
-        _claude, "record_applied",
+        script_writer, "record_applied",
         lambda config, date_str, edition, entry: state["applied"].append(
             (date_str, edition, entry["mode"])
         ),
@@ -374,7 +375,7 @@ def _gs_config(**overrides) -> dict:
 def _run_gs(monkeypatch, responses, *, config, **kwargs):
     client = _FakeClient(responses)
     monkeypatch.setattr("anthropic.Anthropic", lambda **kw: client)
-    script = _claude.generate_script(config, "2026-07-04", "am", **kwargs)
+    script = script_writer.generate_script(config, "2026-07-04", "am", **kwargs)
     return script, client
 
 
@@ -462,7 +463,7 @@ def test_generate_script_no_schedule_zero_behavior_change(monkeypatch, gs_patche
         _search("s1", "trump truth social posts today")
         + [_text("Welcome to Morning Signal. Truth Social pulse covered.")]
     )
-    monkeypatch.setattr(_claude, "load_schedule_override", lambda c, d, e: None)
+    monkeypatch.setattr(request, "load_schedule_override", lambda c, d, e: None)
     script, client = _run_gs(monkeypatch, [covered], config=_gs_config())
     user_content = client.messages.payloads[0]["messages"][0]["content"]
     assert "SCHEDULED" not in user_content
@@ -474,7 +475,7 @@ def test_generate_script_sentinel_self_loads(monkeypatch, gs_patched):
     """Direct callers (no schedule_entry arg) self-load from config/S3."""
     entry = so._normalize_entry(dict(OVERRIDE_ENTRY))
     monkeypatch.setattr(
-        _claude, "load_schedule_override", lambda c, d, e: dict(entry)
+        request, "load_schedule_override", lambda c, d, e: dict(entry)
     )
     script, client = _run_gs(monkeypatch, [QUANTUM_OK], config=_gs_config())
     user_content = client.messages.payloads[0]["messages"][0]["content"]
@@ -488,7 +489,7 @@ def test_generate_script_self_loaded_skip_degrades_to_regular(
     the skip decision) generates regular programming, no marker."""
     skip_entry = so._normalize_entry({"mode": "skip"})
     monkeypatch.setattr(
-        _claude, "load_schedule_override", lambda c, d, e: dict(skip_entry)
+        request, "load_schedule_override", lambda c, d, e: dict(skip_entry)
     )
     covered = _Resp(
         _search("s1", "trump truth social posts today")

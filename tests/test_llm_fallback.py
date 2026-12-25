@@ -33,7 +33,8 @@ import pytest
 from krepis.llm import GroundedResult, LLMUsage
 from krepis.llm_config import LLMConfigError, ModelSpec
 
-from morning_signal import claude, problems
+from morning_signal import models, problems, request
+from morning_signal import script as script_writer
 
 
 def _grounded(*, provider, model, text, n_searches, citations=None):
@@ -139,7 +140,7 @@ def _mock_group_resolver(monkeypatch, groups):
         spec, route = entry
         return spec, route
 
-    monkeypatch.setattr("krepis.router.resolve_group_spec", _fake_resolve)
+    monkeypatch.setattr("morning_signal.models.resolve_group_spec", _fake_resolve)
 
 
 def _base_config(**overrides):
@@ -159,14 +160,14 @@ def _base_config(**overrides):
 
 @pytest.fixture(autouse=True)
 def _patched(monkeypatch):
-    monkeypatch.setattr(claude, "load_prompt", lambda weekend=False: "SYSTEM PROMPT")
-    monkeypatch.setattr(claude, "load_news_context", lambda config, run_date=None: "")
-    monkeypatch.setattr(claude, "is_non_trading_day", lambda date_str: False)
-    monkeypatch.setattr(claude, "record_result_cost", lambda **kw: 0.0)
-    monkeypatch.setattr(claude, "record_search_events",
+    monkeypatch.setattr(request, "load_prompt", lambda weekend=False: "SYSTEM PROMPT")
+    monkeypatch.setattr(request, "load_news_context", lambda config, run_date=None: "")
+    monkeypatch.setattr(request, "is_non_trading_day", lambda date_str: False)
+    monkeypatch.setattr(script_writer, "record_result_cost", lambda **kw: 0.0)
+    monkeypatch.setattr(script_writer, "record_search_events",
                         lambda **kw: len(kw["searches"]))
-    monkeypatch.setattr(claude, "capture_llm_call", lambda *a, **kw: False)
-    monkeypatch.delenv(claude.LLM_ENV_VAR, raising=False)
+    monkeypatch.setattr(script_writer, "capture_llm_call", lambda *a, **kw: False)
+    monkeypatch.delenv(models.LLM_ENV_VAR, raising=False)
 
 
 def _decision_path(tmp_path, date_str="2026-07-06", edition="am"):
@@ -174,7 +175,7 @@ def _decision_path(tmp_path, date_str="2026-07-06", edition="am"):
 
 
 def test_falls_back_when_primary_produces_empty_content(monkeypatch, tmp_path):
-    monkeypatch.setattr(claude._config, "EPISODES_DIR", tmp_path)
+    monkeypatch.setattr(script_writer._config, "EPISODES_DIR", tmp_path)
     _mock_group_resolver(monkeypatch, {
         _FALLBACK_GROUP: _compelled_edge("anthropic", "claude-haiku-4-5"),
     })
@@ -189,9 +190,9 @@ def test_falls_back_when_primary_produces_empty_content(monkeypatch, tmp_path):
                       n_searches=5),
         ],
     }
-    monkeypatch.setattr(claude, "LLMClient", _client_factory(plan))
+    monkeypatch.setattr(script_writer, "LLMClient", _client_factory(plan))
 
-    script = claude.generate_script(
+    script = script_writer.generate_script(
         _base_config(fallback_llm=_FALLBACK_LLM_CONFIG), "2026-07-06", "am"
     )
 
@@ -206,7 +207,7 @@ def test_falls_back_when_primary_produces_empty_content(monkeypatch, tmp_path):
 
 
 def test_falls_back_when_primary_has_no_search_results(monkeypatch, tmp_path):
-    monkeypatch.setattr(claude._config, "EPISODES_DIR", tmp_path)
+    monkeypatch.setattr(script_writer._config, "EPISODES_DIR", tmp_path)
     _mock_group_resolver(monkeypatch, {
         _FALLBACK_GROUP: _compelled_edge("anthropic", "claude-haiku-4-5"),
     })
@@ -222,9 +223,9 @@ def test_falls_back_when_primary_has_no_search_results(monkeypatch, tmp_path):
                       n_searches=3),
         ],
     }
-    monkeypatch.setattr(claude, "LLMClient", _client_factory(plan))
+    monkeypatch.setattr(script_writer, "LLMClient", _client_factory(plan))
 
-    script = claude.generate_script(
+    script = script_writer.generate_script(
         _base_config(fallback_llm=_FALLBACK_LLM_CONFIG), "2026-07-06", "am"
     )
 
@@ -239,7 +240,7 @@ def test_hard_aborts_when_both_primary_and_fallback_fail(monkeypatch, tmp_path, 
     configured tiers producing no usable content) fails closed —
     an ERROR line, no episode. Closes-when criterion #3 of alpha-engine-config
     I6980."""
-    monkeypatch.setattr(claude._config, "EPISODES_DIR", tmp_path)
+    monkeypatch.setattr(script_writer._config, "EPISODES_DIR", tmp_path)
     _mock_group_resolver(monkeypatch, {
         _FALLBACK_GROUP: _compelled_edge("anthropic", "claude-haiku-4-5"),
     })
@@ -253,10 +254,10 @@ def test_hard_aborts_when_both_primary_and_fallback_fail(monkeypatch, tmp_path, 
                       text="", n_searches=5),
         ],
     }
-    monkeypatch.setattr(claude, "LLMClient", _client_factory(plan))
+    monkeypatch.setattr(script_writer, "LLMClient", _client_factory(plan))
 
     with pytest.raises(SystemExit):
-        claude.generate_script(
+        script_writer.generate_script(
             _base_config(fallback_llm=_FALLBACK_LLM_CONFIG), "2026-07-06", "am"
         )
 
@@ -287,7 +288,7 @@ def test_fallback_llm_naming_a_bare_provider_is_refused(monkeypatch, tmp_path):
     never reach an ``LLMClient`` call at all, matching the 2026-08-09..12
     incident where this exact shape served direct OpenRouter on every
     episode. Deliverable #1 of alpha-engine-config-I6980."""
-    monkeypatch.setattr(claude._config, "EPISODES_DIR", tmp_path)
+    monkeypatch.setattr(script_writer._config, "EPISODES_DIR", tmp_path)
     plan = {
         "openrouter": [
             _grounded(provider="openrouter", model="moonshotai/kimi-k2.6",
@@ -307,7 +308,7 @@ def test_fallback_llm_naming_a_bare_provider_is_refused(monkeypatch, tmp_path):
                 )
             return plan["openrouter"].pop(0)
 
-    monkeypatch.setattr(claude, "LLMClient", _MustNeverBeCalledForFallback)
+    monkeypatch.setattr(script_writer, "LLMClient", _MustNeverBeCalledForFallback)
 
     config = _base_config(fallback_llm=(
         '{"provider": "openrouter", "model": "deepseek/deepseek-v4-flash", '
@@ -318,7 +319,7 @@ def test_fallback_llm_naming_a_bare_provider_is_refused(monkeypatch, tmp_path):
     # consumed, so the exception is an LLMConfigError, not the "ran and
     # produced nothing" SystemExit path.
     with pytest.raises(LLMConfigError, match="bare provider"):
-        claude.generate_script(config, "2026-07-06", "am")
+        script_writer.generate_script(config, "2026-07-06", "am")
 
 
 def test_hard_aborts_when_primary_and_fallback_both_fail_grounding(
@@ -328,7 +329,7 @@ def test_hard_aborts_when_primary_and_fallback_both_fail_grounding(
     citations) — must hard-abort. There is no tier 3 to catch this
     anymore; the RuntimeError from the fallback attempt propagates
     directly."""
-    monkeypatch.setattr(claude._config, "EPISODES_DIR", tmp_path)
+    monkeypatch.setattr(script_writer._config, "EPISODES_DIR", tmp_path)
     _mock_group_resolver(monkeypatch, {
         _FALLBACK_GROUP: _compelled_edge("anthropic", "claude-haiku-4-5"),
     })
@@ -342,10 +343,10 @@ def test_hard_aborts_when_primary_and_fallback_both_fail_grounding(
                       text="still ungrounded", n_searches=0, citations=[]),
         ],
     }
-    monkeypatch.setattr(claude, "LLMClient", _client_factory(plan))
+    monkeypatch.setattr(script_writer, "LLMClient", _client_factory(plan))
 
     with pytest.raises(RuntimeError, match="zero citations"):
-        claude.generate_script(
+        script_writer.generate_script(
             _base_config(fallback_llm=_FALLBACK_LLM_CONFIG), "2026-07-06", "am"
         )
 
@@ -357,7 +358,7 @@ def test_hard_aborts_when_primary_and_fallback_both_fail_grounding(
 def test_no_fallback_when_primary_is_already_anthropic(monkeypatch, tmp_path):
     """Anthropic-only config: the content-grounding guard hard-aborts
     immediately on zero citations, no wasted second call to the same model."""
-    monkeypatch.setattr(claude._config, "EPISODES_DIR", tmp_path)
+    monkeypatch.setattr(script_writer._config, "EPISODES_DIR", tmp_path)
     plan = {
         "anthropic": [
             _grounded(provider="anthropic", model="claude-haiku-4-5",
@@ -365,13 +366,13 @@ def test_no_fallback_when_primary_is_already_anthropic(monkeypatch, tmp_path):
                       citations=[]),
         ],
     }
-    monkeypatch.setattr(claude, "LLMClient", _client_factory(plan))
+    monkeypatch.setattr(script_writer, "LLMClient", _client_factory(plan))
 
     config = _base_config()
     config.pop("llm")  # legacy anthropic-default resolution path
 
     with pytest.raises(RuntimeError, match="zero citations"):
-        claude.generate_script(config, "2026-07-06", "am")
+        script_writer.generate_script(config, "2026-07-06", "am")
 
     # No decision log at all — the exception propagates before we'd write one.
     assert not _decision_path(tmp_path).exists()
@@ -380,31 +381,31 @@ def test_no_fallback_when_primary_is_already_anthropic(monkeypatch, tmp_path):
 def test_no_fallback_when_env_override_pins_exact_spec(monkeypatch, tmp_path):
     """MORNING_SIGNAL_LLM is the operator/test escape hatch: it means run
     EXACTLY this spec, not "with a hidden fallback"."""
-    monkeypatch.setattr(claude._config, "EPISODES_DIR", tmp_path)
-    monkeypatch.setenv(claude.LLM_ENV_VAR, "openrouter:moonshotai/kimi-k2.6")
+    monkeypatch.setattr(script_writer._config, "EPISODES_DIR", tmp_path)
+    monkeypatch.setenv(models.LLM_ENV_VAR, "openrouter:moonshotai/kimi-k2.6")
     plan = {
         "openrouter": [
             _grounded(provider="openrouter", model="moonshotai/kimi-k2.6",
                       text="", n_searches=10),
         ],
     }
-    monkeypatch.setattr(claude, "LLMClient", _client_factory(plan))
+    monkeypatch.setattr(script_writer, "LLMClient", _client_factory(plan))
 
     with pytest.raises(SystemExit):
-        claude.generate_script(_base_config(), "2026-07-06", "am")
+        script_writer.generate_script(_base_config(), "2026-07-06", "am")
 
 
 def test_decision_log_written_on_ordinary_success_no_fallback(monkeypatch, tmp_path):
-    monkeypatch.setattr(claude._config, "EPISODES_DIR", tmp_path)
+    monkeypatch.setattr(script_writer._config, "EPISODES_DIR", tmp_path)
     plan = {
         "openrouter": [
             _grounded(provider="openrouter", model="moonshotai/kimi-k2.6",
                       text="Welcome to Morning Signal. All good.", n_searches=8),
         ],
     }
-    monkeypatch.setattr(claude, "LLMClient", _client_factory(plan))
+    monkeypatch.setattr(script_writer, "LLMClient", _client_factory(plan))
 
-    script = claude.generate_script(_base_config(), "2026-07-06", "am")
+    script = script_writer.generate_script(_base_config(), "2026-07-06", "am")
 
     assert "All good" in script
     decision = json.loads(_decision_path(tmp_path).read_text())
@@ -428,18 +429,18 @@ class _FakeS3:
 
 
 def test_decision_log_synced_to_s3_when_bucket_configured(monkeypatch, tmp_path):
-    monkeypatch.setattr(claude._config, "EPISODES_DIR", tmp_path)
+    monkeypatch.setattr(script_writer._config, "EPISODES_DIR", tmp_path)
     fake_s3 = _FakeS3()
-    monkeypatch.setattr(claude, "_aws_client", lambda *a, **kw: fake_s3)
+    monkeypatch.setattr(script_writer, "_aws_client", lambda *a, **kw: fake_s3)
     plan = {
         "openrouter": [
             _grounded(provider="openrouter", model="moonshotai/kimi-k2.6",
                       text="Welcome to Morning Signal. All good.", n_searches=8),
         ],
     }
-    monkeypatch.setattr(claude, "LLMClient", _client_factory(plan))
+    monkeypatch.setattr(script_writer, "LLMClient", _client_factory(plan))
 
-    claude.generate_script(_base_config(s3_bucket="test-bucket"), "2026-07-06", "am")
+    script_writer.generate_script(_base_config(s3_bucket="test-bucket"), "2026-07-06", "am")
 
     assert len(fake_s3.puts) == 1
     put = fake_s3.puts[0]
@@ -450,9 +451,9 @@ def test_decision_log_synced_to_s3_when_bucket_configured(monkeypatch, tmp_path)
 
 
 def test_decision_log_sync_skipped_without_s3_bucket_configured(monkeypatch, tmp_path):
-    monkeypatch.setattr(claude._config, "EPISODES_DIR", tmp_path)
+    monkeypatch.setattr(script_writer._config, "EPISODES_DIR", tmp_path)
     fake_s3 = _FakeS3()
-    monkeypatch.setattr(claude, "_aws_client", lambda *a, **kw: fake_s3)
+    monkeypatch.setattr(script_writer, "_aws_client", lambda *a, **kw: fake_s3)
     config = _base_config()
     config.pop("s3_bucket", None)
     plan = {
@@ -461,9 +462,9 @@ def test_decision_log_sync_skipped_without_s3_bucket_configured(monkeypatch, tmp
                       text="Welcome to Morning Signal. All good.", n_searches=8),
         ],
     }
-    monkeypatch.setattr(claude, "LLMClient", _client_factory(plan))
+    monkeypatch.setattr(script_writer, "LLMClient", _client_factory(plan))
 
-    claude.generate_script(config, "2026-07-06", "am")
+    script_writer.generate_script(config, "2026-07-06", "am")
 
     assert fake_s3.puts == []
     # Local copy is unaffected regardless.
@@ -471,22 +472,22 @@ def test_decision_log_sync_skipped_without_s3_bucket_configured(monkeypatch, tmp
 
 
 def test_decision_log_sync_failure_does_not_block_publish(monkeypatch, tmp_path):
-    monkeypatch.setattr(claude._config, "EPISODES_DIR", tmp_path)
+    monkeypatch.setattr(script_writer._config, "EPISODES_DIR", tmp_path)
 
     class _BrokenS3:
         def put_object(self, **kw):
             raise RuntimeError("simulated S3 outage")
 
-    monkeypatch.setattr(claude, "_aws_client", lambda *a, **kw: _BrokenS3())
+    monkeypatch.setattr(script_writer, "_aws_client", lambda *a, **kw: _BrokenS3())
     plan = {
         "openrouter": [
             _grounded(provider="openrouter", model="moonshotai/kimi-k2.6",
                       text="Welcome to Morning Signal. All good.", n_searches=8),
         ],
     }
-    monkeypatch.setattr(claude, "LLMClient", _client_factory(plan))
+    monkeypatch.setattr(script_writer, "LLMClient", _client_factory(plan))
 
-    script = claude.generate_script(_base_config(s3_bucket="test-bucket"), "2026-07-06", "am")
+    script = script_writer.generate_script(_base_config(s3_bucket="test-bucket"), "2026-07-06", "am")
 
     assert "All good" in script
     assert _decision_path(tmp_path).exists()
@@ -510,7 +511,7 @@ def test_router_group_resolves_to_the_authenticated_edge(monkeypatch, tmp_path):
     in-process Router instead is alpha-engine-config-I6367's forbidden
     linkage, and is what production silently did until 2026-08-08.
     """
-    monkeypatch.setattr(claude._config, "EPISODES_DIR", tmp_path)
+    monkeypatch.setattr(script_writer._config, "EPISODES_DIR", tmp_path)
 
     edge_spec = ModelSpec(
         "litellm_proxy", "high",
@@ -526,7 +527,7 @@ def test_router_group_resolves_to_the_authenticated_edge(monkeypatch, tmp_path):
         seen["wire"] = wire
         return edge_spec, {"route": "litellm_proxy"}
 
-    monkeypatch.setattr("krepis.router.resolve_group_spec", _fake_resolve)
+    monkeypatch.setattr("morning_signal.models.resolve_group_spec", _fake_resolve)
     monkeypatch.setenv("KREPIS_EXEC_CONTEXT", "ec2")
 
     plan = {
@@ -536,9 +537,9 @@ def test_router_group_resolves_to_the_authenticated_edge(monkeypatch, tmp_path):
                       n_searches=0, citations=[]),
         ],
     }
-    monkeypatch.setattr(claude, "LLMClient", _client_factory(plan))
+    monkeypatch.setattr(script_writer, "LLMClient", _client_factory(plan))
 
-    script = claude.generate_script(
+    script = script_writer.generate_script(
         _base_config(
             llm='{"provider": "litellm", "model": "high"}',
             min_grounding_citations=0,
@@ -565,7 +566,7 @@ def test_unresolvable_router_group_falls_back_and_alerts(monkeypatch, tmp_path):
     so — the same treatment a primary that was never installed gets, because
     nothing about the next run will differ either.
     """
-    monkeypatch.setattr(claude._config, "EPISODES_DIR", tmp_path)
+    monkeypatch.setattr(script_writer._config, "EPISODES_DIR", tmp_path)
 
     _mock_group_resolver(monkeypatch, {
         "high": RuntimeError("no reachable entry for group 'high'"),
@@ -587,9 +588,9 @@ def test_unresolvable_router_group_falls_back_and_alerts(monkeypatch, tmp_path):
                 n_searches=4,
             )
 
-    monkeypatch.setattr(claude, "LLMClient", _AnthropicOnly)
+    monkeypatch.setattr(script_writer, "LLMClient", _AnthropicOnly)
 
-    script = claude.generate_script(
+    script = script_writer.generate_script(
         _base_config(
             llm='{"provider": "litellm", "model": "high"}',
             fallback_llm=_FALLBACK_LLM_CONFIG,
@@ -622,7 +623,7 @@ def test_group_resolving_to_a_direct_provider_is_refused(monkeypatch, tmp_path):
     exact linkage alpha-engine-config-I6367 forbids, while looking like a
     working migration.
     """
-    monkeypatch.setattr(claude._config, "EPISODES_DIR", tmp_path)
+    monkeypatch.setattr(script_writer._config, "EPISODES_DIR", tmp_path)
 
     direct_spec = ModelSpec(
         "openrouter", "deepseek/deepseek-v4-pro",
@@ -647,9 +648,9 @@ def test_group_resolving_to_a_direct_provider_is_refused(monkeypatch, tmp_path):
                 n_searches=4,
             )
 
-    monkeypatch.setattr(claude, "LLMClient", _AnthropicOnly)
+    monkeypatch.setattr(script_writer, "LLMClient", _AnthropicOnly)
 
-    script = claude.generate_script(
+    script = script_writer.generate_script(
         _base_config(
             llm='{"provider": "litellm", "model": "high"}',
             fallback_llm=_FALLBACK_LLM_CONFIG,
@@ -674,7 +675,7 @@ def test_router_group_primary_succeeds_via_complete(monkeypatch, tmp_path):
     locked in the linkage alpha-engine-config-I6367 forbids; the degrade
     behaviour it was really testing is what survives here.
     """
-    monkeypatch.setattr(claude._config, "EPISODES_DIR", tmp_path)
+    monkeypatch.setattr(script_writer._config, "EPISODES_DIR", tmp_path)
 
     edge_spec = ModelSpec(
         "litellm_proxy", "high",
@@ -683,7 +684,7 @@ def test_router_group_primary_succeeds_via_complete(monkeypatch, tmp_path):
         max_tokens=4096,
     )
     monkeypatch.setattr(
-        "krepis.router.resolve_group_spec",
+        "morning_signal.models.resolve_group_spec",
         lambda group, **kw: (edge_spec, {"route": "litellm_proxy"}),
     )
 
@@ -694,9 +695,9 @@ def test_router_group_primary_succeeds_via_complete(monkeypatch, tmp_path):
                       n_searches=0, citations=[]),
         ],
     }
-    monkeypatch.setattr(claude, "LLMClient", _client_factory(plan))
+    monkeypatch.setattr(script_writer, "LLMClient", _client_factory(plan))
 
-    script = claude.generate_script(
+    script = script_writer.generate_script(
         _base_config(
             llm='{"provider": "litellm", "model": "high"}',
             # news-context-grounded path: disable the citation floor so an
@@ -726,7 +727,7 @@ def test_tool_call_hallucination_on_no_search_transport_falls_back(monkeypatch, 
     behave exactly like any other hard-abort of the primary attempt: fall
     through to the configured fallback rather than publish the garbage.
     """
-    monkeypatch.setattr(claude._config, "EPISODES_DIR", tmp_path)
+    monkeypatch.setattr(script_writer._config, "EPISODES_DIR", tmp_path)
     litellm_spec = ModelSpec(
         "litellm_proxy", "high",
         base_url="https://router.nousergon.ai:8443",
@@ -735,7 +736,7 @@ def test_tool_call_hallucination_on_no_search_transport_falls_back(monkeypatch, 
     )
     fallback_spec, fallback_route = _compelled_edge("anthropic", "claude-haiku-4-5")
     monkeypatch.setattr(
-        "krepis.router.resolve_group_spec",
+        "morning_signal.models.resolve_group_spec",
         lambda group, **kw: (
             (fallback_spec, fallback_route) if group == _FALLBACK_GROUP
             else (litellm_spec, {"route": "litellm_proxy"})
@@ -761,9 +762,9 @@ def test_tool_call_hallucination_on_no_search_transport_falls_back(monkeypatch, 
                       n_searches=5),
         ],
     }
-    monkeypatch.setattr(claude, "LLMClient", _client_factory(plan))
+    monkeypatch.setattr(script_writer, "LLMClient", _client_factory(plan))
 
-    script = claude.generate_script(
+    script = script_writer.generate_script(
         _base_config(
             llm='{"provider": "litellm", "model": "high"}',
             fallback_llm=_FALLBACK_LLM_CONFIG,
@@ -787,7 +788,7 @@ def test_complete_degrade_tells_the_model_it_has_no_tools(monkeypatch, tmp_path)
     the call it's about to make has no tools attached. Asserts the actual
     payload sent to ``complete()``, not just the downstream behaviour.
     """
-    monkeypatch.setattr(claude._config, "EPISODES_DIR", tmp_path)
+    monkeypatch.setattr(script_writer._config, "EPISODES_DIR", tmp_path)
     edge_spec = ModelSpec(
         "litellm_proxy", "high",
         base_url="https://router.nousergon.ai:8443",
@@ -795,7 +796,7 @@ def test_complete_degrade_tells_the_model_it_has_no_tools(monkeypatch, tmp_path)
         max_tokens=4096,
     )
     monkeypatch.setattr(
-        "krepis.router.resolve_group_spec",
+        "morning_signal.models.resolve_group_spec",
         lambda group, **kw: (edge_spec, {"route": "litellm_proxy"}),
     )
 
@@ -818,9 +819,9 @@ def test_complete_degrade_tells_the_model_it_has_no_tools(monkeypatch, tmp_path)
                 raw_request={}, raw_response=None,
             )
 
-    monkeypatch.setattr(claude, "LLMClient", _CapturingClient)
+    monkeypatch.setattr(script_writer, "LLMClient", _CapturingClient)
 
-    claude.generate_script(
+    script_writer.generate_script(
         _base_config(
             llm='{"provider": "litellm", "model": "high"}',
             min_grounding_citations=0,
@@ -848,7 +849,7 @@ def test_primary_unusable_in_this_deployment_alerts(monkeypatch, tmp_path):
     Its router-group sibling is
     ``test_unresolvable_router_group_falls_back_and_alerts``.
     """
-    monkeypatch.setattr(claude._config, "EPISODES_DIR", tmp_path)
+    monkeypatch.setattr(script_writer._config, "EPISODES_DIR", tmp_path)
     _mock_group_resolver(monkeypatch, {
         _FALLBACK_GROUP: _compelled_edge("anthropic", "claude-haiku-4-5"),
     })
@@ -869,9 +870,9 @@ def test_primary_unusable_in_this_deployment_alerts(monkeypatch, tmp_path):
         def complete(self, **kw):
             raise ModuleNotFoundError("No module named 'openai'")
 
-    monkeypatch.setattr(claude, "LLMClient", _PrimaryNotInstalled)
+    monkeypatch.setattr(script_writer, "LLMClient", _PrimaryNotInstalled)
 
-    script = claude.generate_script(
+    script = script_writer.generate_script(
         _base_config(fallback_llm=_FALLBACK_LLM_CONFIG), "2026-08-08", "am"
     )
 
@@ -886,7 +887,7 @@ def test_ordinary_provider_failure_does_not_alert(monkeypatch, tmp_path):
     failed is what the fallback chain is for. Alerting on it would page for a
     mechanism working as designed, which is how an alert stops being read.
     """
-    monkeypatch.setattr(claude._config, "EPISODES_DIR", tmp_path)
+    monkeypatch.setattr(script_writer._config, "EPISODES_DIR", tmp_path)
     _mock_group_resolver(monkeypatch, {
         _FALLBACK_GROUP: _compelled_edge("anthropic", "claude-haiku-4-5"),
     })
@@ -907,9 +908,9 @@ def test_ordinary_provider_failure_does_not_alert(monkeypatch, tmp_path):
                 n_searches=4,
             )
 
-    monkeypatch.setattr(claude, "LLMClient", _FailThenAnthropic)
+    monkeypatch.setattr(script_writer, "LLMClient", _FailThenAnthropic)
 
-    claude.generate_script(
+    script_writer.generate_script(
         _base_config(fallback_llm=_FALLBACK_LLM_CONFIG), "2026-08-08", "am"
     )
 
@@ -921,7 +922,7 @@ def test_non_runtime_error_from_primary_engages_fallback(monkeypatch, tmp_path):
     RuntimeError) killed the cascade before the Anthropic ultimate tier
     could engage. Cascade must catch Exception, not just RuntimeError.
     """
-    monkeypatch.setattr(claude._config, "EPISODES_DIR", tmp_path)
+    monkeypatch.setattr(script_writer._config, "EPISODES_DIR", tmp_path)
     _mock_group_resolver(monkeypatch, {
         _FALLBACK_GROUP: _compelled_edge("anthropic", "claude-haiku-4-5"),
     })
@@ -947,9 +948,9 @@ def test_non_runtime_error_from_primary_engages_fallback(monkeypatch, tmp_path):
         def complete(self, **kw):
             raise AssertionError("complete() should not be reached for openrouter/anthropic")
 
-    monkeypatch.setattr(claude, "LLMClient", _FailThenAnthropic)
+    monkeypatch.setattr(script_writer, "LLMClient", _FailThenAnthropic)
 
-    script = claude.generate_script(
+    script = script_writer.generate_script(
         _base_config(fallback_llm=_FALLBACK_LLM_CONFIG), "2026-08-02", "am"
     )
 
@@ -975,7 +976,7 @@ def test_a_400_from_the_router_primary_alerts(monkeypatch, tmp_path):
     ``_is_deployment_class_failure`` recognised. The episode still ships; the
     point is that somebody is told.
     """
-    monkeypatch.setattr(claude._config, "EPISODES_DIR", tmp_path)
+    monkeypatch.setattr(script_writer._config, "EPISODES_DIR", tmp_path)
     _mock_group_resolver(monkeypatch, {
         _FALLBACK_GROUP: _compelled_edge("anthropic", "claude-haiku-4-5"),
     })
@@ -1002,9 +1003,9 @@ def test_a_400_from_the_router_primary_alerts(monkeypatch, tmp_path):
         def complete(self, **kw):
             raise _APIStatusError("Error code: 400 - {'error': {'message': 'No connected db.'}}")
 
-    monkeypatch.setattr(claude, "LLMClient", _RouterRejects)
+    monkeypatch.setattr(script_writer, "LLMClient", _RouterRejects)
 
-    script = claude.generate_script(
+    script = script_writer.generate_script(
         _base_config(fallback_llm=_FALLBACK_LLM_CONFIG), "2026-08-09", "am"
     )
 
@@ -1024,7 +1025,7 @@ def test_a_402_still_does_not_alert(monkeypatch, tmp_path):
     original contract names it explicitly as something the fallback chain
     exists for. Widening to "any 4xx" would have swept it in.
     """
-    monkeypatch.setattr(claude._config, "EPISODES_DIR", tmp_path)
+    monkeypatch.setattr(script_writer._config, "EPISODES_DIR", tmp_path)
     _mock_group_resolver(monkeypatch, {
         _FALLBACK_GROUP: _compelled_edge("anthropic", "claude-haiku-4-5"),
     })
@@ -1045,9 +1046,9 @@ def test_a_402_still_does_not_alert(monkeypatch, tmp_path):
                 n_searches=4,
             )
 
-    monkeypatch.setattr(claude, "LLMClient", _FailThenAnthropic)
+    monkeypatch.setattr(script_writer, "LLMClient", _FailThenAnthropic)
 
-    claude.generate_script(
+    script_writer.generate_script(
         _base_config(fallback_llm=_FALLBACK_LLM_CONFIG), "2026-08-09", "am"
     )
 
@@ -1066,8 +1067,8 @@ def test_status_is_read_from_the_attribute_not_only_the_message():
     class _WithAttrTransient(Exception):
         status_code = 429
 
-    assert claude._is_client_error_status(_WithAttr("opaque, no status in text"))
-    assert not claude._is_client_error_status(_WithAttrTransient("opaque"))
+    assert models.is_deployment_failure(_WithAttr("opaque, no status in text"))
+    assert not models.is_deployment_failure(_WithAttrTransient("opaque"))
 
 
 def test_the_registry_derived_egress_proxy_degrade_is_ACCEPTED(monkeypatch, tmp_path):
@@ -1086,7 +1087,7 @@ def test_the_registry_derived_egress_proxy_degrade_is_ACCEPTED(monkeypatch, tmp_
     hardcoded cascade ran instead — direct OpenRouter, then direct Anthropic,
     on every episode from 2026-08-09 to 2026-08-12.
     """
-    monkeypatch.setattr(claude._config, "EPISODES_DIR", tmp_path)
+    monkeypatch.setattr(script_writer._config, "EPISODES_DIR", tmp_path)
 
     degraded_spec = ModelSpec(
         "deepseek", "deepseek-v4-pro",
@@ -1094,7 +1095,7 @@ def test_the_registry_derived_egress_proxy_degrade_is_ACCEPTED(monkeypatch, tmp_
         max_tokens=4096,
     )
     monkeypatch.setattr(
-        "krepis.router.resolve_group_spec",
+        "morning_signal.models.resolve_group_spec",
         lambda group, **kw: (degraded_spec, {"route": "egress_proxy"}),
     )
 
@@ -1113,10 +1114,10 @@ def test_the_registry_derived_egress_proxy_degrade_is_ACCEPTED(monkeypatch, tmp_
                 n_searches=4,
             )
 
-    monkeypatch.setattr(claude, "LLMClient", _ServedOnTheDegradedRoute)
+    monkeypatch.setattr(script_writer, "LLMClient", _ServedOnTheDegradedRoute)
 
     cfg = _base_config(llm='{"provider": "litellm", "model": "high"}')
-    script = claude.generate_script(cfg, "2026-08-12", "am")
+    script = script_writer.generate_script(cfg, "2026-08-12", "am")
 
     assert "compelled degraded route" in script, (
         "the episode must ship on the registry-derived degraded route rather "
@@ -1137,19 +1138,19 @@ def test_a_direct_provider_route_is_still_refused(monkeypatch, tmp_path):
     krepis returns" would have re-admitted the alpha-engine-config-I6367
     linkage under a new name.
     """
-    monkeypatch.setattr(claude._config, "EPISODES_DIR", tmp_path)
+    monkeypatch.setattr(script_writer._config, "EPISODES_DIR", tmp_path)
 
     direct_spec = ModelSpec(
         "openrouter", "deepseek/deepseek-v4-pro",
         api_key_env="OPENROUTER_API_KEY", max_tokens=4096,
     )
     monkeypatch.setattr(
-        "krepis.router.resolve_group_spec",
+        "morning_signal.models.resolve_group_spec",
         lambda group, **kw: (direct_spec, {"route": "openrouter"}),
     )
 
-    with pytest.raises(claude.RouterGroupUnresolvable) as exc:
-        claude._resolve_router_group(
+    with pytest.raises(models.RouterGroupUnresolvable) as exc:
+        models.resolve_router_group(
             ModelSpec("router", "high", max_tokens=4096), _base_config()
         )
     assert "not a compelled path" in str(exc.value)
@@ -1183,7 +1184,7 @@ class TestRouterPathDoesNotShadowTheRegistryBudget:
     def test_unconfigured_max_tokens_passes_none_to_the_resolver(
         self, monkeypatch, tmp_path
     ):
-        monkeypatch.setattr(claude._config, "EPISODES_DIR", tmp_path)
+        monkeypatch.setattr(script_writer._config, "EPISODES_DIR", tmp_path)
         edge_spec = ModelSpec(
             "litellm_proxy", "high",
             base_url="https://router.nousergon.ai:8443",
@@ -1196,12 +1197,12 @@ class TestRouterPathDoesNotShadowTheRegistryBudget:
             seen["max_tokens"] = max_tokens
             return edge_spec, {"route": "litellm_proxy"}
 
-        monkeypatch.setattr("krepis.router.resolve_group_spec", _fake_resolve)
+        monkeypatch.setattr("morning_signal.models.resolve_group_spec", _fake_resolve)
 
         config = _base_config()
         del config["max_tokens"]
-        claude._resolve_router_group(
-            claude.declared_llm_spec(config), config
+        models.resolve_router_group(
+            models.declared_llm_spec(config), config
         )
 
         assert seen["max_tokens"] is None, (
@@ -1217,7 +1218,7 @@ class TestRouterPathDoesNotShadowTheRegistryBudget:
         """The override escape hatch (config.yaml.example's commented-out
         `max_tokens:`) must still work — this fix removes the SILENT
         default, not the ability to override deliberately."""
-        monkeypatch.setattr(claude._config, "EPISODES_DIR", tmp_path)
+        monkeypatch.setattr(script_writer._config, "EPISODES_DIR", tmp_path)
         edge_spec = ModelSpec(
             "litellm_proxy", "high",
             base_url="https://router.nousergon.ai:8443",
@@ -1230,11 +1231,11 @@ class TestRouterPathDoesNotShadowTheRegistryBudget:
             seen["max_tokens"] = max_tokens
             return edge_spec, {"route": "litellm_proxy"}
 
-        monkeypatch.setattr("krepis.router.resolve_group_spec", _fake_resolve)
+        monkeypatch.setattr("morning_signal.models.resolve_group_spec", _fake_resolve)
 
         config = _base_config(max_tokens=12000)
-        claude._resolve_router_group(
-            claude.declared_llm_spec(config), config
+        models.resolve_router_group(
+            models.declared_llm_spec(config), config
         )
 
         assert seen["max_tokens"] == 12000
@@ -1255,7 +1256,7 @@ def test_unset_llm_on_self_hosted_deployment_uses_the_legacy_anthropic_default(
     monkeypatch.delenv("MORNING_SIGNAL_USE_SSM", raising=False)
     cfg = {"claude_model": "claude-haiku-4-5", "max_tokens": 111}
 
-    spec = claude.declared_llm_spec(cfg)
+    spec = models.declared_llm_spec(cfg)
 
     assert spec.provider == "anthropic"
     assert spec.model == "claude-haiku-4-5"
@@ -1272,8 +1273,8 @@ def test_unset_llm_on_nous_ergon_deployment_fails_closed(monkeypatch):
     monkeypatch.setenv("MORNING_SIGNAL_USE_SSM", "1")
     cfg = {"claude_model": "claude-haiku-4-5", "max_tokens": 111}
 
-    with pytest.raises(claude.LLMConfigError, match="MORNING_SIGNAL_USE_SSM=1"):
-        claude.declared_llm_spec(cfg)
+    with pytest.raises(models.LLMConfigError, match="MORNING_SIGNAL_USE_SSM=1"):
+        models.declared_llm_spec(cfg)
 
 
 def test_configured_llm_wins_over_the_ssm_fail_closed_check(monkeypatch):
@@ -1283,7 +1284,7 @@ def test_configured_llm_wins_over_the_ssm_fail_closed_check(monkeypatch):
     monkeypatch.setenv("MORNING_SIGNAL_USE_SSM", "1")
     cfg = {"llm": '{"provider": "router", "model": "med"}', "max_tokens": 111}
 
-    spec = claude.declared_llm_spec(cfg)
+    spec = models.declared_llm_spec(cfg)
 
     assert spec.provider == "router"
     assert spec.model == "med"
@@ -1315,13 +1316,13 @@ def test_script_below_floor_aborts_attempt_and_falls_back(monkeypatch, tmp_path)
     """The 2026-09-21 class: a ~200-word script from a primary that did not
     error aired as a 53-second episode. Below the floor the attempt hard-aborts
     like the tool-call guard, and the fallback tier runs instead."""
-    monkeypatch.setattr(claude._config, "EPISODES_DIR", tmp_path)
+    monkeypatch.setattr(script_writer._config, "EPISODES_DIR", tmp_path)
     _mock_group_resolver(monkeypatch, {
         _FALLBACK_GROUP: _compelled_edge("anthropic", "claude-haiku-4-5"),
     })
-    monkeypatch.setattr(claude, "LLMClient", _client_factory(_floor_plan(49, 80)))
+    monkeypatch.setattr(script_writer, "LLMClient", _client_factory(_floor_plan(49, 80)))
 
-    script = claude.generate_script(
+    script = script_writer.generate_script(
         _base_config(fallback_llm=_FALLBACK_LLM_CONFIG, min_script_words=50),
         "2026-07-06", "am",
     )
@@ -1337,10 +1338,10 @@ def test_script_at_floor_passes_without_fallback(monkeypatch, tmp_path):
     """Boundary: exactly ``min_script_words`` words is accepted (the check is
     strictly 'below'). The opener the pipeline prepends does not count toward
     the floor, so this also proves the floor is on the generated text."""
-    monkeypatch.setattr(claude._config, "EPISODES_DIR", tmp_path)
-    monkeypatch.setattr(claude, "LLMClient", _client_factory(_floor_plan(50)))
+    monkeypatch.setattr(script_writer._config, "EPISODES_DIR", tmp_path)
+    monkeypatch.setattr(script_writer, "LLMClient", _client_factory(_floor_plan(50)))
 
-    script = claude.generate_script(
+    script = script_writer.generate_script(
         _base_config(min_script_words=50), "2026-07-06", "am",
     )
 
@@ -1353,14 +1354,14 @@ def test_script_at_floor_passes_without_fallback(monkeypatch, tmp_path):
 def test_script_below_floor_on_every_tier_fails_closed(monkeypatch, tmp_path):
     """No tier produces an above-floor script: nothing airs (the raise reaches
     the caller), rather than the short script being published."""
-    monkeypatch.setattr(claude._config, "EPISODES_DIR", tmp_path)
+    monkeypatch.setattr(script_writer._config, "EPISODES_DIR", tmp_path)
     _mock_group_resolver(monkeypatch, {
         _FALLBACK_GROUP: _compelled_edge("anthropic", "claude-haiku-4-5"),
     })
-    monkeypatch.setattr(claude, "LLMClient", _client_factory(_floor_plan(10, 20)))
+    monkeypatch.setattr(script_writer, "LLMClient", _client_factory(_floor_plan(10, 20)))
 
     with pytest.raises(RuntimeError, match="below the 50-word floor"):
-        claude.generate_script(
+        script_writer.generate_script(
             _base_config(fallback_llm=_FALLBACK_LLM_CONFIG, min_script_words=50),
             "2026-07-06", "am",
         )
@@ -1368,23 +1369,23 @@ def test_script_below_floor_on_every_tier_fails_closed(monkeypatch, tmp_path):
 
 def test_floor_default_is_enforced_when_config_is_silent(monkeypatch, tmp_path):
     """With no ``min_script_words`` in config, the shipped default (500) holds."""
-    monkeypatch.setattr(claude._config, "DEFAULT_MIN_SCRIPT_WORDS", 500)
-    monkeypatch.setattr(claude._config, "EPISODES_DIR", tmp_path)
+    monkeypatch.setattr(script_writer._config, "DEFAULT_MIN_SCRIPT_WORDS", 500)
+    monkeypatch.setattr(script_writer._config, "EPISODES_DIR", tmp_path)
     _mock_group_resolver(monkeypatch, {
         _FALLBACK_GROUP: _compelled_edge("anthropic", "claude-haiku-4-5"),
     })
-    monkeypatch.setattr(claude, "LLMClient", _client_factory(_floor_plan(499, 499)))
+    monkeypatch.setattr(script_writer, "LLMClient", _client_factory(_floor_plan(499, 499)))
     cfg = _base_config(fallback_llm=_FALLBACK_LLM_CONFIG)
     del cfg["min_script_words"]
 
     with pytest.raises(RuntimeError, match="below the 500-word floor"):
-        claude.generate_script(cfg, "2026-07-06", "am")
+        script_writer.generate_script(cfg, "2026-07-06", "am")
 
 
 def test_resolve_min_script_words_shapes(monkeypatch):
     from morning_signal.config import resolve_min_script_words as r
 
-    monkeypatch.setattr(claude._config, "DEFAULT_MIN_SCRIPT_WORDS", 500)
+    monkeypatch.setattr(script_writer._config, "DEFAULT_MIN_SCRIPT_WORDS", 500)
     assert r({}, "am") == 500
     assert r({"min_script_words": 700}, "pm") == 700
     assert r({"min_script_words": 0}, "am") == 0  # explicit disable

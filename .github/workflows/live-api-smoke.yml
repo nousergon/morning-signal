@@ -23,7 +23,8 @@ on:
   pull_request:
     branches: [main]
     paths:
-      - "src/morning_signal/claude.py"
+      - "src/morning_signal/request.py"
+      - "src/morning_signal/script.py"
       - "prompt.md"
       - "prompt_weekend.md"
       - "config.yaml*"

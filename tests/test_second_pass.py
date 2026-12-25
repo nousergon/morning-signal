@@ -14,8 +14,9 @@ from __future__ import annotations
 
 import pytest
 
-from morning_signal import claude, problems
-from morning_signal.claude import _coverage_recovery_directive
+from morning_signal import models, problems, request
+from morning_signal import script as script_writer
+from morning_signal.request import coverage_directive
 
 
 # ── duck-typed Anthropic response fakes ──────────────────────────────────────
@@ -89,25 +90,25 @@ RECOVERED = _Resp(
 @pytest.fixture
 def patched(monkeypatch):
     """Stub out prompt loading, news context, telemetry IO, the trading-day check."""
-    monkeypatch.setattr(claude, "load_prompt", lambda weekend=False: "SYSTEM PROMPT")
-    monkeypatch.setattr(claude, "load_news_context", lambda config, run_date=None: "")
-    monkeypatch.setattr(claude, "is_non_trading_day", lambda date_str: False)
-    monkeypatch.setattr(claude, "record_result_cost", lambda **kw: 0.0)
-    monkeypatch.setattr(claude, "record_search_events",
+    monkeypatch.setattr(request, "load_prompt", lambda weekend=False: "SYSTEM PROMPT")
+    monkeypatch.setattr(request, "load_news_context", lambda config, run_date=None: "")
+    monkeypatch.setattr(request, "is_non_trading_day", lambda date_str: False)
+    monkeypatch.setattr(script_writer, "record_result_cost", lambda **kw: 0.0)
+    monkeypatch.setattr(script_writer, "record_search_events",
                         lambda **kw: len(kw["searches"]))
-    monkeypatch.setattr(claude, "capture_llm_call", lambda *a, **kw: False)
+    monkeypatch.setattr(script_writer, "capture_llm_call", lambda *a, **kw: False)
     # krepis LLMClient resolves the provider API key from the environment
     # before consulting any client seam — pin a dummy so the anthropic
     # transport reaches the patched anthropic.Anthropic below.
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-real")
-    monkeypatch.delenv(claude.LLM_ENV_VAR, raising=False)
+    monkeypatch.delenv(models.LLM_ENV_VAR, raising=False)
 
 
 
 def _run(monkeypatch, responses, *, config):
     client = _FakeClient(responses)
     monkeypatch.setattr("anthropic.Anthropic", lambda **kw: client)
-    script = claude.generate_script(config, "2026-06-29", "am")
+    script = script_writer.generate_script(config, "2026-06-29", "am")
     return script, client
 
 
@@ -195,16 +196,16 @@ def test_fatal_recovery_succeeds_publishes(monkeypatch, patched):
     assert problems.reported == []
 
 
-# ── _coverage_recovery_directive ─────────────────────────────────────────────
+# ── coverage_directive ─────────────────────────────────────────────
 
 
 def test_directive_names_segments_and_figures():
-    directive = _coverage_recovery_directive(["MAGA Pulse"], TOPICS, "am")
+    directive = coverage_directive(["MAGA Pulse"], TOPICS)
     assert "MAGA Pulse" in directive
     assert "shapiro" in directive and "bannon" in directive
     assert "dedicated web search" in directive
 
 
 def test_directive_handles_unknown_topic_name_gracefully():
-    directive = _coverage_recovery_directive(["Mystery"], TOPICS, "am")
+    directive = coverage_directive(["Mystery"], TOPICS)
     assert "Mystery" in directive  # still instructs a dedicated search

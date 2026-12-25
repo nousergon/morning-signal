@@ -175,53 +175,21 @@ def _maybe_load_from_ssm() -> None:
     if not os.environ.get(_config.CONFIG_ENV_VAR):
         _load_config_and_prompts(fetch, tmpdir, ssm_region)
 
-    # Anthropic key — OPTIONAL as of 2026-08-29 (Brian ruling: "we shouldn't
-    # be using the anthropic api at all" — the direct-Anthropic API budget is
-    # $0). Previously fetched with the REQUIRED `fetch()`, which meant a
-    # production boot hard-failed without a live Anthropic credential even
-    # though ``claude._resolve_router_group``'s compelled routes
-    # (litellm_proxy / egress_proxy) are what SHOULD serve generation once
-    # config's ``llm`` key names a router group (see config.yaml.example).
-    # Treated the same as the router credential below: an install with no
-    # ``/morning-signal/anthropic-api-key`` parameter simply doesn't get one
-    # in the environment, and ``claude._anthropic_default_spec`` (the
-    # legacy/OSS-self-host default — self-hosters bring their own key; this
-    # is not "our" Anthropic usage) fails loudly with a clear missing-
-    # credential error if that path is ever actually reached, rather than
-    # this bootstrap step being the reason the whole process cannot start.
+    # Provider keys are optional: an install whose ``llm`` names a router group needs none. One that
+    # names a provider directly fails at the call with a clear message when its key is missing.
     if not os.environ.get("ANTHROPIC_API_KEY"):
         anthropic_key = fetch_optional("/morning-signal/anthropic-api-key")
         if anthropic_key:
             os.environ["ANTHROPIC_API_KEY"] = anthropic_key
 
-    # OpenRouter key — optional. Not needed for production generation once
-    # ``llm`` names a krepis router group (the router holds its own
-    # provider credentials) or by most installs; consumed by the OSS
-    # self-host legacy default and by the ``llm`` flip surface if a session
-    # pins an explicit openrouter spec. Absent for any install that hasn't
-    # provisioned it — never blocks boot.
     if not os.environ.get("OPENROUTER_API_KEY"):
         openrouter_key = fetch_optional("/morning-signal/openrouter-api-key")
         if openrouter_key:
             os.environ["OPENROUTER_API_KEY"] = openrouter_key
 
-    # This consumer's router-edge credential. The authenticated edge
-    # identifies each consumer BY its credential value (nginx maps it to an
-    # X-Router-Consumer header), so it must be morning-signal's own and never
-    # a shared key — a shared value collapses every consumer into one identity
-    # and makes revoking one revoke all.
-    #
-    # Materialized into the environment under the name the unit declares in
-    # KREPIS_ROUTER_CREDENTIAL_SECRET, so krepis resolves it from os.environ on
-    # both legs that need it: route admission and the call itself. That matters
-    # — alpha-engine-config-I6414 was those two legs disagreeing about which
-    # credential this consumer had, which rejected a correctly-configured
-    # consumer before its credential was ever consulted, and took the Think
-    # Tank box down.
-    #
-    # Optional: an install with no router provisioned simply has no parameter,
-    # and a router-group `llm` spec then fails to resolve and engages the
-    # configured fallback with a reported problem (claude.RouterGroupUnresolvable).
+    # The router edge knows each caller by its own credential, so this one is never shared. It goes
+    # under the name the unit declares, where krepis looks for it. Without one, a router group does
+    # not resolve and the fallback takes over with a reported problem.
     router_secret_name = os.environ.get(
         "KREPIS_ROUTER_CREDENTIAL_SECRET", "ROUTER_CONSUMER_MORNINGSIGNAL"
     )

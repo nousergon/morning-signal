@@ -2,14 +2,14 @@
 
 When ``news_context.enabled`` is true in config, fetch a pre-built news
 digest JSON from S3 and format it into a markdown block that
-``claude.generate_script`` injects into the user message. The block is
+``script.generate_script`` injects into the user message. The block is
 framed as a SUPPLEMENTARY starting reference — leads to verify — not a
 replacement for web search: the model is still required to web-search
 every segment. An earlier framing told the model "do NOT web-search
 these topics", which made it skip search entirely (incl. segments the
 digest never covers, e.g. the political pulse) and hallucinate a whole
 episode with ``web_search_requests == 0`` (2026-06-16 incident). The
-companion guard in ``claude.generate_script`` now fails loud on a
+companion guard in ``script.generate_script`` now fails loud on a
 zero-search edition so that failure mode can never publish silently.
 
 Default-OFF: an OSS user who leaves the feature disabled (the default)

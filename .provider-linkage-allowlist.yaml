@@ -10,9 +10,9 @@ entries:
     pattern: "anthropic:dist"
     reason: >-
       `krepis[anthropic]` for the self-hosted default
-      (`claude._anthropic_default_spec`), which brings its own key and
+      (`models.declared_llm_spec`), which brings its own key and
       dispatches through krepis. Also matches the PyPI `keywords` list. An SSM
-      install must set `llm`, which names a krepis router group (claude.py
+      install must set `llm`, which names a krepis router group (models.py
       raises LLMConfigError otherwise).
     expires: "2027-04-30"
     tracking: alpha-engine-config-I9295
@@ -20,7 +20,7 @@ entries:
     pattern: "anthropic:env_key"
     reason: >-
       Optional SSM hydration of `/morning-signal/anthropic-api-key` for the
-      self-hosted legacy default (`claude._anthropic_default_spec`). Never
+      self-hosted legacy default (`models.declared_llm_spec`). Never
       blocks boot; a MORNING_SIGNAL_USE_SSM=1 install with `llm` unset raises
       LLMConfigError instead of falling back to it. Fleet production addresses
       a krepis router group.
@@ -66,7 +66,7 @@ entries:
       fixture, not a call site.
     expires: "2027-04-30"
     tracking: alpha-engine-config-I9295
-  - path: tests/test_claude_recovery.py
+  - path: tests/test_second_pass.py
     pattern: "anthropic:env_key"
     reason: >-
       Test-only: sets or deletes the variable with a fake value to exercise

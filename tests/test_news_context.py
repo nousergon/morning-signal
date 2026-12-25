@@ -2,7 +2,7 @@
 
 Covers ``news_context.load_news_context`` (disabled -> "", happy-path
 section formatting, fail-soft on S3 / JSON errors) and the
-``claude.generate_script`` injection wiring (block lands in the user
+``script_writer.generate_script`` injection wiring (block lands in the user
 message between the edition sentence and the generate-instruction).
 """
 
@@ -16,7 +16,7 @@ import boto3
 import pytest
 from moto import mock_aws
 
-from morning_signal import claude as _claude
+from morning_signal import request
 from morning_signal import config as _config
 from morning_signal import news_context as nc
 
@@ -329,7 +329,7 @@ def test_generate_script_injects_news_block_when_enabled(fresh_ge_module, tmp_pa
     )
     with patch.dict(sys.modules, {"anthropic": anth_mock}), patch.object(
         _config, "PROMPT_FILE", prompt_path
-    ), patch.object(_claude, "load_news_context", return_value=fake_block):
+    ), patch.object(request, "load_news_context", return_value=fake_block):
         fresh_ge_module.generate_script(
             {"claude_model": "x", "max_tokens": 1, "min_grounding_citations": 0}, "2026-05-14", "am"
         )
@@ -359,7 +359,7 @@ def test_generate_script_no_injection_when_context_empty(fresh_ge_module, tmp_pa
     anth_mock, client = _make_anthropic_mock("Episode body.")
     with patch.dict(sys.modules, {"anthropic": anth_mock}), patch.object(
         _config, "PROMPT_FILE", prompt_path
-    ), patch.object(_claude, "load_news_context", return_value=""):
+    ), patch.object(request, "load_news_context", return_value=""):
         fresh_ge_module.generate_script(
             {"claude_model": "x", "max_tokens": 1, "min_grounding_citations": 0}, "2026-05-14", "am"
         )

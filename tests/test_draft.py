@@ -1,4 +1,4 @@
-"""Unit tests for the provider-agnostic behavior of ``claude._invoke_and_record``
+"""Unit tests for the provider-agnostic behavior of ``script_writer._draft``
 (config#1659 Phase B re-key).
 
 Two behaviors added on top of the existing Anthropic-only contract:
@@ -25,18 +25,24 @@ import pytest
 from krepis.llm import GroundedResult, LLMUsage
 from krepis.llm_config import LLMConfigError, ModelSpec
 
-from morning_signal import claude
+from morning_signal import script as script_writer
+from morning_signal.request import EpisodeRequest
+
+REQUEST = EpisodeRequest(
+    date_str="2026-07-06", edition="am", weekend=False, edition_label="MORNING", opener="",
+    system_prompt="sys", user_content="user", required_topics=[], schedule_entry=None,
+)
 
 
 @pytest.fixture
 def patched(monkeypatch):
-    """Stub the telemetry sinks so _invoke_and_record's side effects never
-    touch disk — mirrors the fixture in test_claude_recovery.py."""
-    monkeypatch.setattr(claude, "record_result_cost", lambda **kw: 0.0)
+    """Stub the telemetry sinks so _draft's side effects never
+    touch disk — mirrors the fixture in test_second_pass.py."""
+    monkeypatch.setattr(script_writer, "record_result_cost", lambda **kw: 0.0)
     monkeypatch.setattr(
-        claude, "record_search_events", lambda **kw: len(kw["searches"])
+        script_writer, "record_search_events", lambda **kw: len(kw["searches"])
     )
-    monkeypatch.setattr(claude, "capture_llm_call", lambda *a, **kw: False)
+    monkeypatch.setattr(script_writer, "capture_llm_call", lambda *a, **kw: False)
 
 
 class _FakeLLMClient:
@@ -96,9 +102,7 @@ def test_force_first_unsupported_falls_back_to_unforced_retry(patched):
         [LLMConfigError("force_first not supported on openrouter"), good],
     )
 
-    result, n_searches = claude._invoke_and_record(
-        client, {}, "sys", "user", "2026-07-06", "am", force_search=True,
-    )
+    result, n_searches = script_writer._draft(client, {}, REQUEST, "search again")
 
     assert result is good
     # First attempt forced, retry unforced — not silently skipped.
@@ -114,9 +118,7 @@ def test_llmconfigerror_propagates_when_not_forcing(patched):
         [LLMConfigError("some unrelated config problem")],
     )
     with pytest.raises(LLMConfigError):
-        claude._invoke_and_record(
-            client, {}, "sys", "user", "2026-07-06", "am", force_search=False,
-        )
+        script_writer._draft(client, {}, REQUEST)
 
 
 def test_n_searches_uses_max_of_recorded_and_usage_on_anthropic(patched):
@@ -130,9 +132,7 @@ def test_n_searches_uses_max_of_recorded_and_usage_on_anthropic(patched):
     )
     client = _FakeLLMClient(ModelSpec("anthropic", "claude-haiku-4-5"), [result])
 
-    _, n_searches = claude._invoke_and_record(
-        client, {}, "sys", "user", "2026-07-06", "am",
-    )
+    _, n_searches = script_writer._draft(client, {}, REQUEST)
 
     assert n_searches == 1
     assert client.force_first_calls == [False]
@@ -143,9 +143,7 @@ def test_n_searches_falls_back_to_usage_when_searches_empty(patched):
     result = _grounded(provider="openrouter", searches=[], web_search_requests=5)
     client = _FakeLLMClient(ModelSpec("openrouter", "moonshotai/kimi-k2.6"), [result])
 
-    _, n_searches = claude._invoke_and_record(
-        client, {}, "sys", "user", "2026-07-06", "am",
-    )
+    _, n_searches = script_writer._draft(client, {}, REQUEST)
 
     assert n_searches == 5
 
@@ -177,9 +175,7 @@ def test_router_edge_falls_through_to_complete_when_grounded_unsupported(patched
         complete_plan=[complete_result],
     )
 
-    result, n_searches = claude._invoke_and_record(
-        client, {}, "sys", "user", "2026-08-02", "am", force_search=False,
-    )
+    result, n_searches = script_writer._draft(client, {}, REQUEST)
 
     assert result.text == "Welcome to Morning Signal. News-context grounded."
     assert result.provider == "litellm_proxy"
@@ -211,9 +207,7 @@ def test_router_edge_force_search_is_noop_via_complete(patched):
         complete_plan=[complete_result],
     )
 
-    result, n_searches = claude._invoke_and_record(
-        client, {}, "sys", "user", "2026-08-02", "am", force_search=True,
-    )
+    result, n_searches = script_writer._draft(client, {}, REQUEST, "search again")
 
     assert result.text == "ok"
     assert n_searches == 0

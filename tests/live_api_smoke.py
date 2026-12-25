@@ -35,7 +35,7 @@ runs it, forks included, with nothing to skip.
 
 Designed to run:
 
-  * In CI on every PR that touches ``src/morning_signal/claude.py``,
+  * In CI on every PR that touches ``src/morning_signal/request.py``,
     ``prompt.md``, ``config.yaml*``, or ``pyproject.toml``.
   * Locally, via ``.venv/bin/python tests/live_api_smoke.py`` — no env
     vars required.
@@ -60,7 +60,7 @@ from krepis.anthropic_payload import (  # noqa: E402
     build_web_search_tool,
     validate_payload,
 )
-from morning_signal.claude import (  # noqa: E402
+from morning_signal.request import (  # noqa: E402
     EDITION_LABELS,
     opening_line,
 )

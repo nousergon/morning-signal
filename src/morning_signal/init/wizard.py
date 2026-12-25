@@ -3,9 +3,8 @@
 Walks a new user from a fresh clone (or pip install) to a working setup:
 AWS creds verified, krepis router connectivity checked, S3 bucket
 bootstrapped, config.yaml + prompt.md written, scheduler installed,
-smoke-tested. No direct-provider credential is collected or stored
-(alpha-engine-config-I9306, Brian's 2026-08-29 ruling): LLM calls route
-through the fleet's shared krepis router exclusively.
+smoke-tested. It collects no model provider's key: calls go through a
+krepis router.
 
 Architecture: each step is a pure function taking explicit inputs and
 returning a result. The `run` orchestrator collects inputs via typer.prompt
@@ -86,16 +85,7 @@ def step_check_aws() -> StepResult:
 
 
 def step_check_router() -> StepResult:
-    """Verify the krepis router edge can resolve a model group.
-
-    Replaces the pre-migration ``step_check_anthropic`` (validated a
-    user-pasted Anthropic API key). Brian's 2026-08-29 ruling
-    (alpha-engine-config-I9306/I9263): "we shouldn't be using the anthropic
-    api at all" — morning-signal has no direct-provider credential to
-    collect any more, so this step confirms the box can reach the
-    fleet-shared krepis router instead of prompting for a secret.
-    Tests monkeypatch ``krepis.router.resolve_group_spec``.
-    """
+    """Check that the krepis router can resolve a model group."""
     try:
         from krepis.router import resolve_group_spec
         _, route = resolve_group_spec("med", max_tokens=64)
@@ -104,9 +94,8 @@ def step_check_router() -> StepResult:
             ok=False,
             message=(
                 "krepis router unreachable — could not resolve model group "
-                "'med'. morning-signal has no direct-provider fallback "
-                f"(alpha-engine-config-I9306); fix router connectivity "
-                f"before continuing.\nError: {e}"
+                "'med'. There is no fallback to a direct provider: fix the "
+                f"connection to the router before continuing.\nError: {e}"
             ),
         )
     resolved_route = route.get("route") if isinstance(route, dict) else route
@@ -285,10 +274,7 @@ def step_write_config(state: WizardState, force: bool = False) -> StepResult:
             "polly_engine": "neural",
             "speed": 1.5,
         },
-        # krepis router groups (alpha-engine-config-I9306) — no direct
-        # provider credential; the box authenticates to the shared router
-        # edge, not this per-instance config. Replaces the pre-migration
-        # "claude_model": "claude-sonnet-4-6" default.
+        # Router groups: the router holds the providers' keys, not this file.
         "llm": {"provider": "router", "model": "med"},
         "fallback_llm": {"provider": "router", "model": "low"},
         "max_tokens": 8192,

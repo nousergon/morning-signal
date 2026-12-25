@@ -3,7 +3,7 @@
 When ``schedule.enabled`` is true in config, fetch a small schedule
 manifest JSON from S3 and — if it contains an entry for today's run date
 and edition — inject a scheduling directive into the user message that
-``claude.generate_script`` sends. Three modes:
+``script.generate_script`` sends. Three modes:
 
 * ``override`` — the episode REPLACES regular programming: the whole
   episode is devoted to the scheduled deep-dive topic (the show's voice,
@@ -246,7 +246,7 @@ def load_schedule_override(
       silent.
 
     Note on editions: matching uses the literal ``edition`` argument
-    ("am"/"pm") that :func:`claude.generate_script` was invoked with —
+    ("am"/"pm") that :func:`script.generate_script` was invoked with —
     NOT the coverage guard's ``effective_edition`` (which becomes
     "weekend" on non-trading days). Weekend runs are invoked with
     ``edition="am"``, so the default ``editions: ["am"]`` matches them.
@@ -362,7 +362,7 @@ def derived_topic_guard(entry: dict) -> dict | None:
 
     Plugs the scheduled topic into the existing coverage machinery
     (search-and-aired check + forced-``tool_choice`` recovery in
-    ``claude.generate_script``) so a scheduled deep dive is demonstrably
+    ``script.generate_script``) so a scheduled deep dive is demonstrably
     researched live, not written from training memory.
 
     CRITICAL: the returned guard carries NO ``editions`` key. The guard

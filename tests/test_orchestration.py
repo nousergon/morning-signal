@@ -12,7 +12,7 @@ import imageio_ffmpeg
 import pytest
 from moto import mock_aws
 
-from morning_signal import claude as _claude
+from morning_signal import script as script_writer
 from morning_signal import config as _config
 from morning_signal import problems
 
@@ -303,7 +303,7 @@ def test_opening_line_variants(fresh_ge_module):
 # ── lib anthropic_payload chokepoint (server-tool ⊥ prefill invariant) ───────
 #
 # Pre-2026-05-27 the producer-side validator lived as a local
-# ``_validate_request_payload`` in morning_signal/claude.py (shipped in
+# ``_validate_request_payload`` in morning_signal/script.py (shipped in
 # PR #34). The 2026-05-27 L242 lift consolidated it into the shared
 # payload validator (``validate_payload``), later relocated to
 # ``krepis.anthropic_payload``; the local
@@ -447,7 +447,7 @@ def test_generate_script_aborts_when_no_search_results(fresh_ge_module, tmp_path
     anth_mock, _ = _make_anthropic_mock("Ungrounded hallucinated body.")
     with patch.dict(sys.modules, {"anthropic": anth_mock}), \
          patch.object(_config, "PROMPT_FILE", prompt_path), \
-         patch.object(_claude, "record_search_events", return_value=0):
+         patch.object(script_writer, "record_search_events", return_value=0):
         with pytest.raises(RuntimeError, match="zero citations"):
             fresh_ge_module.generate_script(
                 {"claude_model": "x", "max_tokens": 1}, "2026-05-14", "am"
@@ -463,7 +463,7 @@ def test_generate_script_passes_when_grounding_guard_disabled(fresh_ge_module, t
     anth_mock, _ = _make_anthropic_mock("Grounded body.")
     with patch.dict(sys.modules, {"anthropic": anth_mock}), \
          patch.object(_config, "PROMPT_FILE", prompt_path), \
-         patch.object(_claude, "record_search_events", return_value=3):
+         patch.object(script_writer, "record_search_events", return_value=3):
         out = fresh_ge_module.generate_script(
             {"claude_model": "x", "max_tokens": 1, "min_grounding_citations": 0},
             "2026-05-14", "am",
@@ -481,7 +481,7 @@ def test_generate_script_zero_search_allowed_when_guard_disabled(fresh_ge_module
     anth_mock, _ = _make_anthropic_mock("Static body.")
     with patch.dict(sys.modules, {"anthropic": anth_mock}), \
          patch.object(_config, "PROMPT_FILE", prompt_path), \
-         patch.object(_claude, "record_search_events", return_value=0):
+         patch.object(script_writer, "record_search_events", return_value=0):
         out = fresh_ge_module.generate_script(
             {"claude_model": "x", "max_tokens": 1, "min_grounding_citations": 0},
             "2026-05-14", "am",
@@ -507,9 +507,9 @@ def test_generate_script_publishes_with_alert_when_required_topic_unmet(
     anth_mock, _ = _make_anthropic_mock("Mostly grounded body.")
     with patch.dict(sys.modules, {"anthropic": anth_mock}), \
          patch.object(_config, "PROMPT_FILE", prompt_path), \
-         patch.object(_claude, "record_search_events", return_value=8), \
+         patch.object(script_writer, "record_search_events", return_value=8), \
          patch.object(
-             _claude, "unmet_required_topics",
+             script_writer, "unmet_required_topics",
              return_value=["MAGA Pulse", "Anti-MAGA / Heterodox-Right Pulse"],
          ):
         out = fresh_ge_module.generate_script(
@@ -547,8 +547,8 @@ def test_generate_script_required_topics_fatal_flag_restores_abort(
     anth_mock, _ = _make_anthropic_mock("body")
     with patch.dict(sys.modules, {"anthropic": anth_mock}), \
          patch.object(_config, "PROMPT_FILE", prompt_path), \
-         patch.object(_claude, "record_search_events", return_value=8), \
-         patch.object(_claude, "unmet_required_topics", return_value=["MAGA Pulse"]):
+         patch.object(script_writer, "record_search_events", return_value=8), \
+         patch.object(script_writer, "unmet_required_topics", return_value=["MAGA Pulse"]):
         with pytest.raises(RuntimeError, match="required search topic"):
             fresh_ge_module.generate_script(
                 {
