@@ -1,4 +1,4 @@
-"""Tests for the TTS engine seam — synthesize() dispatch + tts_google()."""
+"""Tests for synthesize() with the Google engine, splitting and the speed step."""
 
 from __future__ import annotations
 
@@ -10,32 +10,13 @@ from krepis import http_retry
 from morning_signal import tts
 
 
-def test_synthesize_dispatches_to_polly_by_default(monkeypatch, tmp_path):
-    calls = []
-    monkeypatch.setattr(tts, "tts_polly", lambda s, o, c: calls.append(("polly", s, o)))
-    monkeypatch.setattr(tts, "tts_google", lambda s, o, c: calls.append(("google", s, o)))
-
+@pytest.mark.parametrize(("setting", "engine"), [({}, "polly"), ({"engine": "google"}, "google"), ({"engine": "GOOGLE"}, "google")])
+def test_synthesize_uses_the_configured_engine(monkeypatch, tmp_path, setting, engine):
+    for name in ("polly", "google"):
+        monkeypatch.setitem(tts._ENGINES, name, lambda script, config, name=name: ([script, "!"], lambda text: f"{name}:{text};".encode()))
     out = tmp_path / "ep.mp3"
-    tts.synthesize("hello", out, {"tts": {}})  # no engine key → polly
-
-    assert calls == [("polly", "hello", out)]
-
-
-def test_synthesize_dispatches_to_google_when_configured(monkeypatch, tmp_path):
-    calls = []
-    monkeypatch.setattr(tts, "tts_polly", lambda s, o, c: calls.append("polly"))
-    monkeypatch.setattr(tts, "tts_google", lambda s, o, c: calls.append("google"))
-
-    tts.synthesize("hi", tmp_path / "ep.mp3", {"tts": {"engine": "google"}})
-
-    assert calls == ["google"]
-
-
-def test_synthesize_engine_is_case_insensitive(monkeypatch, tmp_path):
-    seen = []
-    monkeypatch.setattr(tts, "tts_google", lambda s, o, c: seen.append("google"))
-    tts.synthesize("hi", tmp_path / "ep.mp3", {"tts": {"engine": "GOOGLE"}})
-    assert seen == ["google"]
+    tts.synthesize("hello", out, {"tts": setting})
+    assert out.read_text() == f"{engine}:hello;{engine}:!;"
 
 
 def test_synthesize_unknown_engine_raises(tmp_path):
@@ -44,7 +25,7 @@ def test_synthesize_unknown_engine_raises(tmp_path):
 
 
 def test_tts_google_chunks_writes_and_uses_config_voice(monkeypatch, tmp_path):
-    """tts_google should chunk on the byte limit, concat, and honor the
+    """The Google engine should chunk on the byte limit, concat, and honor the
     configured voice/language — all without a real API call."""
     gtts = pytest.importorskip("google.cloud.texttospeech")  # skip if [google] extra absent
 
@@ -67,14 +48,12 @@ def test_tts_google_chunks_writes_and_uses_config_voice(monkeypatch, tmp_path):
     script = f"{long_sentence} {long_sentence}"
 
     out = tmp_path / "ep.mp3"
-    tts.tts_google(script, out, {"tts": {"engine": "google", "google_voice": "en-US-Chirp3-HD-Leda", "speed": 1.0}})
+    tts.synthesize(script, out, {"tts": {"engine": "google", "google_voice": "en-US-Chirp3-HD-Leda", "speed": 1.0}})
 
     assert out.exists() and out.read_bytes()  # concatenated output written
     assert captured["voice"] == "en-US-Chirp3-HD-Leda"
     assert captured["language"] == "en-US"
     assert len(captured["chunks"]) >= 2  # chunking actually happened
-    # temp chunk files are cleaned up
-    assert not list(tmp_path.glob("_gchunk_*.mp3"))
 
 
 def _max_sentence_len(chunk: str) -> int:
@@ -178,11 +157,11 @@ def test_tts_google_missing_dep_raises_with_install_hint(monkeypatch, tmp_path):
     monkeypatch.setattr(builtins, "__import__", _blocked)
 
     with pytest.raises(ImportError, match=r"morning-signal\[google\]"):
-        tts.tts_google("hi", tmp_path / "ep.mp3", {"tts": {"engine": "google"}})
+        tts.synthesize("hi", tmp_path / "ep.mp3", {"tts": {"engine": "google"}})
 
 
 def _fake_google_service_unavailable(msg: str = "503 The service is currently unavailable."):
-    """Build an exception that passes ``_is_transient_tts_error``."""
+    """Build an exception that passes ``is_transient_google_error``."""
     cls = type("ServiceUnavailable", (Exception,), {"__module__": "google.api_core.exceptions"})
     return cls(msg)
 
@@ -207,7 +186,7 @@ def test_tts_google_retries_transient_503_per_chunk(monkeypatch, tmp_path):
     monkeypatch.setattr(http_retry._time, "sleep", lambda s: None)
 
     out = tmp_path / "ep.mp3"
-    tts.tts_google("Hello world.", out, {"tts": {"engine": "google", "speed": 1.0}})
+    tts.synthesize("Hello world.", out, {"tts": {"engine": "google", "speed": 1.0}})
 
     assert out.exists()
     assert calls["n"] == 2

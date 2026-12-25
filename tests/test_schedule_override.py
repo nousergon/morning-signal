@@ -228,10 +228,6 @@ def test_extend_directive_wording():
     assert "(none)" in text  # empty guidance rendered explicitly
 
 
-def test_skip_directive_is_empty():
-    assert so.format_schedule_directive(_norm(mode="skip", topic=""), "MORNING") == ""
-
-
 def test_derived_topic_guard_has_no_editions_key():
     """THE load-bearing invariant: coverage filters by effective_edition
     ("weekend" on non-trading days) — an editions-scoped guard would be
@@ -243,8 +239,7 @@ def test_derived_topic_guard_has_no_editions_key():
     assert guard["min_matches"] == 1
 
 
-def test_derived_topic_guard_none_for_skip_and_keywordless():
-    assert so.derived_topic_guard(_norm(mode="skip", topic="")) is None
+def test_derived_topic_guard_none_without_keywords():
     entry = _norm()
     entry["keywords"] = []
     assert so.derived_topic_guard(entry) is None

@@ -35,13 +35,6 @@ entries:
       addresses a krepis router group.
     expires: "2027-04-30"
     tracking: alpha-engine-config-I9295
-  - path: src/morning_signal/episode.py
-    pattern: "anthropic:env_key"
-    reason: >-
-      Startup diagnostic only: logs whether the self-host key is set and its
-      length, never its value. Reads no credential for a call.
-    expires: "2027-04-30"
-    tracking: alpha-engine-config-I9295
   - path: tests/conftest.py
     pattern: "anthropic:env_key"
     reason: >-

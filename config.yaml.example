@@ -51,166 +51,62 @@ tts:
 #   - "2026-07-10"
 skip_dates: []
 
-# Scheduled per-date content overrides (OPTIONAL ADD-ON, default OFF).
-# When enabled, a small schedule manifest JSON is read from S3 at generation
-# time; an entry for today's date can (a) "override" — devote the whole
-# episode to a scheduled deep-dive topic instead of regular programming,
-# (b) "extend" — add one extra segment on top of the regular lineup, or
-# (c) "skip" — produce no episode at all that day (the console-editable
-# counterpart of the skip_dates list above; both sources are honored, and
-# `generate --force` overrides either). Basic form is unaffected: with the
-# block absent or enabled=false there is ZERO behavior change — no S3 read,
-# no new dependencies, no required objects. Even when enabled, a missing
-# manifest is a silent no-op; any schedule READ failure fails soft (the
-# regular episode ships) and `generate` exits with 3. Manifest schema:
-# docs/schedule-schema.json (schema_version 1).
-# schedule:
-#   enabled: true
-#   s3_bucket: ""                      # default: s3_bucket above
-#   s3_key: "schedule/schedule.json"
+# Episodes planned for a date, in a file in S3 (docs/schedule-schema.json): give the whole episode
+# to one topic, add a segment, or skip the day. ``s3_bucket`` defaults to the one above. If the
+# file can't be read, the regular episode is made and `generate` exits with 3.
 schedule:
   enabled: false
+  # s3_key: "schedule/schedule.json"
 
 # ── Generation ──────────────────────────────────────────────────────────────
-# Active model spec via the krepis provider-agnostic adapter. Format:
-# "provider:model" (or a krepis ModelSpec JSON object as a string).
-# When omitted, falls back to the legacy anthropic + claude_model pair below —
-# behavior-identical for pre-migration configs.
-#
-# Grounding depends on the transport:
-#   - anthropic / openrouter — server-side web_search (native tool or
-#     openrouter:web_search). Coverage guards + forced-search recovery apply
-#     (force is anthropic-only; openrouter degrades to prose forcing).
-#   - litellm (krepis router model groups: low/med/high/ultra) — no server-
-#     side search. Grounding comes from the pre-fetched news_context digest
-#     (enable news_context: below). The citation / required_search_topics
-#     guards are skipped on this path rather than falsely failing.
-#
-# Production (dashboard box) uses the krepis ``high`` group via the local
-# LiteLLM proxy — litellm falls through the group's own chain
-# (deepseek-v4-pro-max → grok-4 → qwen3-max → openrouter deepseek-v4-pro).
-# Env override: MORNING_SIGNAL_LLM.
-# llm: '{"provider": "litellm", "model": "high"}'
-# llm: "anthropic:claude-sonnet-4-6"
-claude_model: "claude-sonnet-4-6"  # legacy knob — feeds the default spec
+# The model, as "provider:model" or a JSON object. Without it, ``claude_model`` is called directly.
+#   - anthropic, openrouter: the provider searches the web itself.
+#   - router: a group (low, med, high, ultra) of a krepis router, which picks the model. It has no
+#     web search, so the script is written from ``news_context`` below; the checks on searches do
+#     not apply.
+# ``fallback_llm``, always a router group, takes over when the model fails.
+# MORNING_SIGNAL_LLM in the environment runs exactly one model, without a fallback.
+# llm: '{"provider": "router", "model": "high"}'
+# fallback_llm: '{"provider": "router", "model": "low"}'
+claude_model: "claude-sonnet-4-6"
 
-# Output-token budget. On the direct-anthropic path (no `llm:` router group
-# set above) this is the only budget there is, and 8192 is a sane default.
-#
-# On the krepis router path (`llm: '{"provider": "litellm", ...}'`), leave
-# this UNSET — omitting it lets krepis use the registry's own budget for
-# whatever model the group resolves to, which model-router-policy §2 makes
-# a registry-owned parameter. Setting it here OVERRIDES that row on every
-# call, including for a reasoning model, where max_tokens bounds reasoning
-# AND content from one shared pool — a budget sized for a non-reasoning
-# answer can starve content generation entirely before it starts
-# (alpha-engine-config-I6901). Uncomment only if you have measured that a
-# specific model's registry row is wrong for your workload.
+# Longest answer, in tokens. With a router group leave it out: the router knows each model's own
+# limit, and a reasoning model needs far more than its script.
 # max_tokens: 8192
 
-# Hard cap on Anthropic ``web_search`` server-tool requests per episode.
-# Insurance against runaway loops — Anthropic bills $10 per 1,000 search
-# requests. Typical episodes use ~15 searches; 20 sits above that as a
-# ceiling, not a throttle. Omit to use the in-code default of 20.
+# Most web searches per episode; the provider charges for each. A normal episode needs about 15.
 web_search_max_uses: 20
 
-# Minimum script length, in spoken words, below which generation ABORTS the
-# attempt (alpha-engine-config-I11831). A near-empty or truncated script that
-# passes every other guard used to go straight to TTS/publish and was announced
-# with the same check mark as a full episode (2026-09-21: ~200 words aired as a
-# 53-second episode). Below the floor the attempt is treated like the tool-call
-# and grounding guards: the fallback tier runs instead of the short script
-# airing, and after a short episode that somehow publishes `generate` exits
-# with 3. Default 500 (~2:15 spoken): 2.5x the 09-21 outlier, 0.66x the lowest
-# normal edition in the 30 days measured (~758 words). Either an int for every
-# edition, or a mapping keyed by edition (am / pm / weekend) with an optional
-# ``default``; 0 disables the floor for that edition. A malformed value falls
-# back to the default rather than disabling the guard.
+# A shorter script is refused. One number, or one per edition (am, pm, weekend, default); 0 turns
+# the check off.
 # min_script_words: 500
-# min_script_words: {am: 500, pm: 500, weekend: 500}
 
-# Minimum web searches an edition must perform or generation ABORTS before
-# publish (fail-loud). A zero/low-search edition is almost always
-# model-confabulated rather than grounded in live news — this guard stops a
-# hallucinated episode from going live silently (2026-06-16 incident: a
-# pre-fetched news block told the model it could skip search, so it ran 0
-# searches and fabricated the whole episode). Default 1. Set to 0 only if
-# your prompt legitimately needs no live web search.
-min_web_searches: 1
+# Web pages with a title that the search must have returned; with fewer, the script was written
+# from the model's memory and is refused. 0 turns the check off.
+min_grounding_citations: 1
 
-# Per-segment search guard (optional, default none). ``min_web_searches`` above
-# only asserts the edition was grounded *somewhere* — it does NOT guarantee a
-# *specific* search-critical segment was covered. The failure mode this catches
-# (2026-06-17): with a tight ``web_search_max_uses`` budget the model spends its
-# searches on the earlier segments and reaches a no-digest segment (one with no
-# pre-fetched fallback) with no budget left, then writes it from memory. Declare
-# a topic per such segment, listing keywords any of which a search query must
-# contain; if fewer than ``min_matches`` (default 1) searches hit a topic, the
-# topic is "uncovered". Default: none (no-op).
-#
-# When a topic is uncovered the DEFAULT is publish-anyway + report: the episode
-# still ships (every other segment is grounded), an ERROR log line names the
-# uncovered topics, and `generate` exits with 3. Set
-# ``required_search_topics_fatal: true`` to restore the legacy behaviour —
-# ABORT before publish — for deployments that would rather skip an edition than
-# ship one stale segment. (The global ``min_web_searches`` floor always hard-
-# aborts regardless: a near-zero-search edition is hallucinated wholesale.)
-# required_search_topics_fatal: false
-#
-# SELF-HEALING (default on): before the publish-or-abort decision, an uncovered
-# topic triggers ONE bounded recovery regeneration whose user message names the
-# dropped segment(s) + their keyword figures, FORCES a dedicated web search via
-# tool_choice (not just an in-prose ask), and requires a written segment for
-# each. The recovered draft is adopted only if it covers
-# strictly more; otherwise the original draft falls through to the policy above.
-# Recovery runs even in fatal mode (so a hard-abort fires only when the forced
-# retry still can't cover). Coverage is judged with the SCRIPT in hand — a topic
-# counts as covered only when it was both searched AND its segment actually
-# aired, so an unrelated segment's search can't falsely satisfy it. Set to false
-# to skip recovery and go straight to publish+alert / abort.
-# required_search_topics_recover: true
-#
-# ``editions`` (optional) scopes a topic to specific editions — useful when a
-# weekday edition has a segment (e.g. a political pulse) that the "weekend"
-# edition's prompt does not. Edition values are "am", "pm", and "weekend"
-# (non-trading days). A topic with an ``editions`` list is enforced ONLY for
-# those editions, so a weekday-only topic never falsely aborts the weekend pod.
-# Omit ``editions`` to enforce on every edition. Example for a political-pulse
-# segment sourced only from Truth Social / X, weekday editions only:
-#
+# Segments that must rest on their own search. A model short of searches writes its last segments
+# from memory. A topic is covered when ``min_matches`` searches contain one of its keywords and
+# the script does too. For an uncovered one the script is written a second time with the missing
+# segments named; what is still missing goes out with a report, and `generate` exits with 3.
 # required_search_topics:
-#   - name: "Political pulse"
-#     keywords: ["truth social", "trump", "maga"]
-#     min_matches: 2
-#     editions: ["am", "pm"]    # not "weekend" — the weekend prompt has no politics
-#   - name: "Seattle local"
+#   - name: "Local news"
 #     keywords: ["seattle", "cascades"]
 #     min_matches: 1
+#     editions: ["am", "pm"]    # "weekend" is the third; default: all
+# required_search_topics_recover: false    # no second try
+# required_search_topics_fatal: true       # no episode instead of an incomplete one
 
 # ── Pre-fetched News Context (optional, default OFF) ────────────────────────
-# When enabled, morning-signal reads a pre-built news digest JSON from S3 and
-# injects it into the Claude prompt as a SUPPLEMENTARY starting reference —
-# leads for the model to verify. It does NOT suppress web search: the model is
-# still instructed to web-search every segment (and the min_web_searches guard
-# above enforces that it does). Leave disabled (the default) to keep the
-# standard web-search-only behavior — when off, this block has zero effect.
-#
-# The digest is a JSON object of the shape
-#   {"schema_version": 1, "date": "...", "sections": {"<name>": [<item>, ...]}}
-# where each item has a `title` (required) plus optional `ticker`, `source`,
-# `published`, `excerpt`, `url`.
-#
-# `required` (default true when enabled) makes the digest a HARD prerequisite:
-# if it is missing, malformed, STALE (its `date` != the episode's date), or
-# empty, generation ABORTS before publish — no valid fresh digest, no pod. This
-# stops a soft-failed digest from silently degrading into a pod narrated without
-# the news it was meant to carry. Set `required: false` to fall back to the
-# fail-soft behavior (warn + generate with web search only).
+# A digest in S3 that goes into the prompt as a head start for the search:
+#   {"schema_version": 1, "date": "...", "sections": {"<name>": [{"title": "...", ...}]}}
+# An item may also have ``ticker``, ``source``, ``published`` and ``excerpt``. A digest that is
+# missing, empty or of another day stops the episode, unless ``required`` is false.
 news_context:
   enabled: false
-  required: true                                  # missing/stale/empty digest → abort the pod (set false for fail-soft)
-  s3_bucket: ""                                   # bucket holding the digest JSON (required when enabled)
-  s3_key: "data/news_digest_daily/latest.json"    # object key for the digest (default shown)
+  required: true
+  s3_bucket: ""
+  s3_key: "data/news_digest_daily/latest.json"
 
 # The episode prompt is fully yours to customize: edit ``prompt.md`` (and
 # ``prompt_weekend.md`` for weekend/holiday editions). See the ``data/prompt-*``

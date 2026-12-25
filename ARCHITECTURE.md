@@ -62,7 +62,7 @@ A self-hoster only needs the **left column** — `pip install`, `morning-signal 
 
 ## How to extend
 
-- **Add a TTS engine** → `tts.py`: `synthesize()` is a clean dispatcher on `config.tts.engine`. Add your engine alongside `tts_polly` / `tts_google` and a branch. This is the cleanest seam in the codebase — built for exactly this.
+- **Add a TTS engine** → `tts.py`: `synthesize()` picks the engine in `tts.engine`. Add your engine alongside `_polly` and `_google` and to `_ENGINES`. This is the cleanest seam in the codebase — built for exactly this.
 - **Change the script style / topics** → edit the prompt files (`prompt.md`, `prompt_weekend.md`); copy from the `src/morning_signal/data/prompt-*` starters. No code change.
 - **Swap the LLM model** → `config.yaml` (`llm`, `fallback_llm`); see `models.py`.
 - **Add an output/publish target** (beyond S3) → `publish.py` + `feed.py`.

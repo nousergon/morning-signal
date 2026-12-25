@@ -1,11 +1,4 @@
-"""TTS engines (Polly + Google Chirp3 HD) + chunking + ffmpeg speed adjust.
-
-``synthesize()`` is the engine-agnostic entry point — it dispatches to the
-engine named in ``config['tts']['engine']`` (default ``"polly"`` for
-back-compat). Google Chirp3 HD (voice ``en-US-Chirp3-HD-Leda``) is the
-custom-podcast product voice chosen 2026-05-29; see
-``private/custom-podcast-app-business-plan-260529.md``.
-"""
+"""Script to audio: split the text, have an engine speak each part, set the speed."""
 
 from __future__ import annotations
 
@@ -13,176 +6,91 @@ import logging
 import re
 import subprocess
 from pathlib import Path
+from typing import Callable
 
 import imageio_ffmpeg
-from krepis.http_retry import (
-    call_with_retry,
-    is_transient_boto_error,
-    is_transient_google_error,
-)
+from krepis.http_retry import call_with_retry, is_transient_boto_error, is_transient_google_error
 
 from morning_signal.aws import _aws_client
 
 log = logging.getLogger("morning-signal")
 
-# Outer retry budget for TTS provider calls. Google Cloud's gRPC client retries
-# transient errors internally, but when that budget exhausts (503 blips during
-# Chirp3 HD synthesis — 2026-07-05 AM) the episode still dies unless we retry
-# at the chunk level with a longer backoff via krepis.call_with_retry.
-_TTS_MAX_ATTEMPTS = 5
-_TTS_BACKOFF_BASE = 2.0
-_TTS_BACKOFF_CAP = 60.0
+# An engine cuts the script to the service's limits and returns the parts with the call that
+# speaks one of them.
+_Engine = Callable[[str, dict], "tuple[list[str], Callable[[str], bytes]]"]
 
 
-def _is_transient_tts_error(exc: BaseException) -> bool:
-    """Provider-side blips worth a bounded retry — not auth / 400-class."""
-    return is_transient_google_error(exc) or is_transient_boto_error(exc)
+def _polly(script: str, config: dict) -> tuple[list[str], Callable[[str], bytes]]:
+    tts = config.get("tts", {})
+    voice, engine = tts.get("polly_voice", "Matthew"), tts.get("polly_engine", "neural")
+    client = _aws_client("polly", region_name=config.get("s3_region", "us-west-2"))
+    log.info(f"TTS: Polly engine={engine}, voice={voice}")
+
+    def speak(text: str) -> bytes:
+        answer = client.synthesize_speech(Text=text, OutputFormat="mp3", VoiceId=voice, Engine=engine)
+        return answer["AudioStream"].read()
+
+    return _chunk_text(script, 2900), speak  # Polly takes 3000 characters a call
 
 
-def synthesize(script: str, output_path: Path, config: dict) -> None:
-    """Render ``script`` to ``output_path`` via the configured TTS engine.
-
-    Reads ``config['tts']['engine']`` (``"polly"`` | ``"google"``), defaulting
-    to ``"polly"`` so existing configs are unchanged. Raises on an unknown
-    engine rather than silently falling back — a typo'd engine must fail loud,
-    not quietly ship the wrong voice.
-    """
-    engine = str(config.get("tts", {}).get("engine", "polly")).lower()
-    engines = {"polly": tts_polly, "google": tts_google}
-    fn = engines.get(engine)
-    if fn is None:
-        raise ValueError(f"Unknown tts.engine={engine!r}; expected one of {sorted(engines)}")
-    fn(script, output_path, config)
-
-
-def tts_polly(script: str, output_path: Path, config: dict) -> None:
-    """Synthesize speech via Amazon Polly. Uses existing AWS credentials."""
-    tts_cfg = config.get("tts", {})
-    voice_id = tts_cfg.get("polly_voice", "Matthew")
-    engine = tts_cfg.get("polly_engine", "neural")
-    region = config.get("s3_region", "us-west-2")
-
-    polly = _aws_client("polly", region_name=region)
-    log.info(f"TTS: Polly engine={engine}, voice={voice_id}")
-
-    # Polly limit: 3000 chars per request for neural engine
-    max_chunk = 2900
-    chunks = _chunk_text(script, max_chunk)
-    log.info(f"Splitting into {len(chunks)} chunks...")
-
-    temp_files = []
-    for i, chunk in enumerate(chunks):
-        resp = call_with_retry(
-            lambda c=chunk: polly.synthesize_speech(
-                Text=c,
-                OutputFormat="mp3",
-                VoiceId=voice_id,
-                Engine=engine,
-            ),
-            is_retryable=_is_transient_tts_error,
-            max_attempts=_TTS_MAX_ATTEMPTS,
-            backoff_base=_TTS_BACKOFF_BASE,
-            backoff_cap=_TTS_BACKOFF_CAP,
-            label=f"Polly chunk {i + 1}/{len(chunks)}",
-            logger=log,
-        )
-        temp_path = output_path.parent / f"_chunk_{i:03d}.mp3"
-        with open(temp_path, "wb") as f:
-            f.write(resp["AudioStream"].read())
-        temp_files.append(temp_path)
-        log.info(f"  Chunk {i + 1}/{len(chunks)} done")
-
-    if len(temp_files) == 1:
-        temp_files[0].rename(output_path)
-    else:
-        _concat_mp3s(temp_files, output_path)
-        for f in temp_files:
-            f.unlink(missing_ok=True)
-
-    speed = tts_cfg.get("speed", 1.0)
-    if speed != 1.0:
-        _adjust_speed(output_path, speed)
-
-    log.info(f"Audio: {output_path.name} ({output_path.stat().st_size / 1024:.0f} KB)")
-
-
-def tts_google(script: str, output_path: Path, config: dict) -> None:
-    """Synthesize speech via Google Cloud TTS (Chirp3 HD).
-
-    Credentials come from the GOOGLE_APPLICATION_CREDENTIALS service-account
-    key (local) or the instance/Workload-Identity context (deployed). Voice is
-    config-driven; all Chirp3 HD voices are billed identically (1M chars/mo
-    free), so voice is pure preference.
-    """
+def _google(script: str, config: dict) -> tuple[list[str], Callable[[str], bytes]]:
+    """Google Chirp3 HD. The key comes from GOOGLE_APPLICATION_CREDENTIALS."""
     try:
         from google.cloud import texttospeech as gtts  # optional extra
     except ImportError as e:
         raise ImportError(
             "tts.engine='google' requires the google extra — run: pip install 'morning-signal[google]'"
         ) from e
-
-    tts_cfg = config.get("tts", {})
-    voice_name = tts_cfg.get("google_voice", "en-US-Chirp3-HD-Leda")
-    language = tts_cfg.get("google_language", "en-US")
-
+    tts = config.get("tts", {})
+    name = tts.get("google_voice", "en-US-Chirp3-HD-Leda")
     client = gtts.TextToSpeechClient()
-    voice = gtts.VoiceSelectionParams(language_code=language, name=voice_name)
-    audio_cfg = gtts.AudioConfig(audio_encoding=gtts.AudioEncoding.MP3)
-    log.info(f"TTS: Google Chirp3 HD voice={voice_name}")
+    voice = gtts.VoiceSelectionParams(language_code=tts.get("google_language", "en-US"), name=name)
+    audio = gtts.AudioConfig(audio_encoding=gtts.AudioEncoding.MP3)
+    log.info(f"TTS: Google Chirp3 HD voice={name}")
 
-    # Two independent Chirp3 HD limits: a 5000-byte *per-request* cap (handled by
-    # the 4500 chunk size) AND an internal *per-sentence* cap — a single sentence
-    # over the cap is rejected with `400 ... sentences that are too long`,
-    # regardless of request size. So we also pre-split any oversized sentence at
-    # clause/word boundaries. Default 400 chars sits well under the ~500-char
-    # failure zone (a 570-char run-on broke the 2026-06-22 AM run).
-    max_sentence = int(tts_cfg.get("google_max_sentence_chars", 400))
-    chunks = _chunk_text(script, 4500, max_sentence_len=max_sentence)
-    log.info(f"Splitting into {len(chunks)} chunks...")
+    def speak(text: str) -> bytes:
+        return client.synthesize_speech(
+            input=gtts.SynthesisInput(text=text), voice=voice, audio_config=audio
+        ).audio_content
 
-    temp_files = []
-    for i, chunk in enumerate(chunks):
-        resp = call_with_retry(
-            lambda c=chunk: client.synthesize_speech(
-                input=gtts.SynthesisInput(text=c), voice=voice, audio_config=audio_cfg
-            ),
-            is_retryable=_is_transient_tts_error,
-            max_attempts=_TTS_MAX_ATTEMPTS,
-            backoff_base=_TTS_BACKOFF_BASE,
-            backoff_cap=_TTS_BACKOFF_CAP,
-            label=f"Google TTS chunk {i + 1}/{len(chunks)}",
+    # Two limits: 5000 bytes a call, and about 500 characters a sentence.
+    longest = int(tts.get("google_max_sentence_chars", 400))
+    return _chunk_text(script, 4500, max_sentence_len=longest), speak
+
+
+_ENGINES: dict[str, _Engine] = {"polly": _polly, "google": _google}
+
+
+def synthesize(script: str, output_path: Path, config: dict) -> None:
+    """Render ``script`` to ``output_path`` with the engine in ``tts.engine`` (default polly)."""
+    tts = config.get("tts", {})
+    name = str(tts.get("engine", "polly")).lower()
+    if name not in _ENGINES:
+        raise ValueError(f"Unknown tts.engine={name!r}; expected one of {sorted(_ENGINES)}")
+    parts, speak = _ENGINES[name](script, config)
+    audio = b""
+    for i, part in enumerate(parts, 1):
+        # The services' own clients give up on an outage sooner than an episode should.
+        audio += call_with_retry(
+            lambda text=part: speak(text),
+            is_retryable=lambda exc: is_transient_google_error(exc) or is_transient_boto_error(exc),
+            max_attempts=5,
+            backoff_base=2.0,
+            backoff_cap=60.0,
+            label=f"{name} part {i}/{len(parts)}",
             logger=log,
         )
-        temp_path = output_path.parent / f"_gchunk_{i:03d}.mp3"
-        temp_path.write_bytes(resp.audio_content)
-        temp_files.append(temp_path)
-        log.info(f"  Chunk {i + 1}/{len(chunks)} done")
-
-    if len(temp_files) == 1:
-        temp_files[0].rename(output_path)
-    else:
-        _concat_mp3s(temp_files, output_path)
-        for f in temp_files:
-            f.unlink(missing_ok=True)
-
-    speed = tts_cfg.get("speed", 1.0)
+        log.info(f"  Part {i}/{len(parts)} done")
+    output_path.write_bytes(audio)
+    speed = tts.get("speed", 1.0)
     if speed != 1.0:
         _adjust_speed(output_path, speed)
-
     log.info(f"Audio: {output_path.name} ({output_path.stat().st_size / 1024:.0f} KB)")
 
 
 def _split_oversized_sentence(sentence: str, max_len: int) -> list[str]:
-    """Break a single sentence longer than ``max_len`` into shorter fragments.
-
-    Google Chirp3 HD rejects any individual sentence over an internal length cap
-    with ``400 ... sentences that are too long`` — independent of the 5000-byte
-    per-request limit, so byte-level chunking alone can't prevent it. We split at
-    clause boundaries (comma / semicolon / colon / standalone dash) first and
-    fall back to word boundaries, then terminate each fragment with a period so
-    the engine reads them as complete sentences. Sentences already within the cap
-    pass through untouched (Polly and most prose never trigger this).
-    """
+    """Break a sentence longer than ``max_len`` at commas, semicolons, colons and dashes, then at
+    words. Each fragment ends with a period, so that it is read as a sentence."""
     if len(sentence) <= max_len:
         return [sentence]
 
@@ -245,22 +153,11 @@ def _chunk_text(text: str, max_len: int, max_sentence_len: int | None = None) ->
     return chunks
 
 
-def _concat_mp3s(files: list[Path], output: Path) -> None:
-    with open(output, "wb") as out:
-        for f in files:
-            out.write(f.read_bytes())
-
-
 def _adjust_speed(path: Path, speed: float, *, attempts: int = 3) -> None:
-    """Change playback speed without altering pitch using ffmpeg atempo filter.
+    """Change the speed and keep the pitch, with ffmpeg.
 
-    Retries with krepis full-jitter backoff: the production host is memory-
-    constrained (~916 MB, shared with other services), and under transient memory
-    pressure the static ffmpeg build has been observed to thrash on swap for ~50 s
-    and then ``abort()`` (SIGABRT) on a failed allocation — killing the whole
-    episode at the very last step (2026-05-30 Sat AM). A bounded retry rides out
-    the transient pressure; on final failure we raise loud and surface ffmpeg's
-    captured stderr (which ``check=True`` otherwise swallows).
+    ffmpeg can abort when the host is short of memory for a moment, so it is tried again. The
+    last failure raises, with ffmpeg's own message in the log.
     """
     log.info(f"Adjusting speed to {speed}x...")
     tmp = path.with_suffix(".tmp.mp3")

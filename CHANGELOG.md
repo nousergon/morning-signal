@@ -19,8 +19,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`generate` exits with 3 when the run finished but a person should look at it.** Each such problem is an `ERROR` line in the log: a script under `min_script_words`, a required search topic that was not covered, a primary model that can't be reached from this host, a degraded route, a schedule that could not be read, or `skip_dates` beside an active schedule. The episode is published as before. A failed run still exits with 1, and a run without problems with 0.
 
+- `generate --dry-run` shows the configured model, and fails when a prompt is missing.
+- Skipped dates, scheduled skips and evenings without trading are one rule for `generate` and `watchdog`. The watchdog no longer fails on the evening of a day without trading.
+- `config.yaml.example` uses `min_grounding_citations`; `min_web_searches` still works.
+- For developers: `claude.py` is now `models.py`, `request.py`, `checks.py` and `script.py`, and `episode.main` takes its values as arguments instead of reading the command line.
+
 ### Fixed
 
+- **A primary model whose client could not be created ended the run.** The fallback model now takes over, as for any other failure.
 - **An unreadable schedule was only a warning in the log of `generate`.** It now counts as a problem, so the run ends with 3.
 
 ## [0.4.0] - 2026-12-26

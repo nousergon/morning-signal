@@ -1,27 +1,11 @@
-"""AWS session management + SSM + S3 bootstrap loading.
+"""AWS sign-in, and the settings of a machine that keeps them in AWS.
 
-Three production-mode hooks:
-- `MORNING_SIGNAL_RUNNER_ROLE_ARN`: assume that role at startup, route all
-  subsequent boto3 clients through the assumed-role session.
-- `MORNING_SIGNAL_CONFIG`: with it, `MORNING_SIGNAL_USE_SSM=1` fetches only the
-  secrets; config and prompts are in the file it names (see `config.py`).
-- `MORNING_SIGNAL_USE_SSM=1`: fetch config + Anthropic key from SSM Parameter
-  Store under `/morning-signal/*`, then fetch the prompt files from S3 under
-  `s3://{s3_bucket}/{prompts_s3_prefix}*` using the bucket + prefix declared
-  in config.yaml. Override the local file paths so `config.load_prompt()` etc
-  read the tmpdir copies.
+- ``MORNING_SIGNAL_RUNNER_ROLE_ARN``: work as that role.
+- ``MORNING_SIGNAL_USE_SSM=1``: read ``/morning-signal/*`` in the parameter store: the secrets, and
+  the config unless ``MORNING_SIGNAL_CONFIG`` names a file that came with the release. The prompts
+  then come from the config's bucket, because a parameter holds 8,192 characters at most.
 
-Why the split. Prompts moved off SSM 2026-05-27 because SSM Advanced-tier
-parameters are capped at 8,192 chars and a customized prompt can exceed that.
-S3 has no comparable size cap and the morning-signal-runner-role already holds
-`s3:GetObject` on the bucket. SSM keeps small structured config (config-yaml) +
-secrets (anthropic-api-key) where the SecureString primitive is
-the right home; S3 keeps content whose size is a function of the product. See
-`feedback_sota_institutional_default_no_shortcuts`.
-
-When neither MORNING_SIGNAL_USE_SSM nor _RUNNER_ROLE_ARN is set, behaves as a
-vanilla local CLI: default boto3 credential chain, files read from disk per
-`config.py`.
+With neither, boto3 finds the credentials and the files are read from disk.
 """
 
 from __future__ import annotations

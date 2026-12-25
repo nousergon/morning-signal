@@ -1,73 +1,29 @@
-"""Optional per-date scheduled content overrides (config-gated, default OFF).
+"""Episodes planned for a date: a schedule in S3 that can change or skip a day's episode.
 
-When ``schedule.enabled`` is true in config, fetch a small schedule
-manifest JSON from S3 and — if it contains an entry for today's run date
-and edition — inject a scheduling directive into the user message that
-``script.generate_script`` sends. Three modes:
+Off unless ``schedule.enabled`` is set. An entry for the date and edition has one of three modes:
+``override`` gives the whole episode to one topic, ``extend`` adds a segment on it to the regular
+lineup, and ``skip`` makes no episode (so does the config list ``skip_dates``).
 
-* ``override`` — the episode REPLACES regular programming: the whole
-  episode is devoted to the scheduled deep-dive topic (the show's voice,
-  format, and mandatory opener are kept).
-* ``extend`` — the regular lineup airs in full, PLUS one extra segment
-  on the scheduled topic.
-* ``skip`` — no episode at all that day (travel, vacation): the
-  generate run no-ops cleanly in ``episode.main`` before any spend, and
-  the freshness watchdog treats the absent episode as expected. The
-  console-schedulable counterpart of the local ``skip_dates:`` config
-  list (``config.parse_skip_dates``) — BOTH sources are honored, and
-  ``generate --force`` overrides either for a one-off manual run. A
-  skip entry's ``editions`` defaults to ``["am", "pm"]`` (a skipped day
-  has no editions), unlike override/extend's ``["am"]``.
+A schedule that cannot be read is reported and the regular episode is made: an episode nobody
+wanted beats a missing one. No schedule at all is normal.
 
-Default-OFF: an OSS user who leaves the feature disabled (the default —
-no ``schedule:`` block in config) sees ZERO behavior change: the loader
-returns ``None`` without touching the network, and generation proceeds
-exactly as before. The feature adds no dependencies, no CLI flags, and
-no required S3 objects — even when enabled, a missing manifest is a
-silent no-op (an unseeded schedule is normal, not an error).
-
-Failure posture is deliberately the OPPOSITE of ``news_context``'s
-fail-hard default: the schedule is enrichment, the pod is the product.
-Any schedule failure (unreadable manifest, bad JSON, wrong schema
-version) degrades to exactly the regular episode. That degrade is NOT a
-silent swallow — the recorded surfaces are (a) ``problems.report`` (an
-ERROR log line and the run's exit status) and (b) the absence of the
-``schedule/applied/`` marker this module writes after a
-successful injection (the console's ✅ badge never appears, so the
-operator sees the scheduled episode did not air as planned).
-
-Schedule manifest contract (v1) — produced by the console schedule
-editor (alpha-engine-dashboard ``views/45_Morning_Signal_Schedule.py``),
-consumed here; the validator + fixtures are duplicated identically on
-both sides as the cross-repo contract test::
+The file, written by the console's schedule editor::
 
     {
       "schema_version": 1,
-      "updated_at_utc": "...",
       "entries": {
         "YYYY-MM-DD": {
-          "mode": "override" | "extend" | "skip",  # required
-          "topic": "...",                     # required + non-empty for
-                                              #   override/extend; optional
-                                              #   for skip
-          "guidance": "...",                  # optional freeform prompt text
-                                              #   (for skip: the reason)
-          "editions": ["am"],                 # optional; default ["am"]
-                                              #   (["am","pm"] for skip);
-                                              #   matched vs the LITERAL run
-                                              #   edition arg ("am"/"pm")
-          "keywords": ["..."],                # optional; derived from topic
-                                              #   when absent
-          "min_searches": 3,                  # optional; default 3 override
-                                              #   / 1 extend
-          "created_at_utc": "...", "updated_at_utc": "..."
+          "mode": "override" | "extend" | "skip",
+          "topic": "...",         # not needed for skip
+          "guidance": "...",      # optional text for the prompt; for skip, the reason
+          "editions": ["am"],     # default ["am"], for skip both
+          "keywords": ["..."],    # default: the longer words of the topic
+          "min_searches": 3       # default 3 for override, 1 for extend
         }
       }
     }
 
-Unknown fields are ignored (additive-forward); a ``schema_version``
-other than 1 makes the whole manifest unreadable (fail-soft + report)
-rather than risking a half-understood schedule.
+Unknown fields are ignored. Any other ``schema_version`` counts as unreadable.
 """
 
 from __future__ import annotations
@@ -101,10 +57,7 @@ _DEFAULT_EDITIONS = {
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
-# Filler tokens excluded when deriving search-guard keywords from a topic
-# string ("State of the art in financial machine-learning research" ->
-# ["financial", "machine", "learning", "research"]). Length <= 3 tokens
-# are dropped independently of this set.
+# Words that say nothing about a topic, left out when its keywords are derived.
 _STOP_WORDS = frozenset(
     {
         "about", "current", "into", "latest", "state", "that", "their",
@@ -114,14 +67,8 @@ _STOP_WORDS = frozenset(
 
 
 def validate_schedule_manifest(doc: object) -> list[str]:
-    """Validate a parsed schedule manifest; return human-readable errors.
-
-    Empty list = valid. Dependency-free by design (no ``jsonschema``) and
-    duplicated IDENTICALLY in the console producer
-    (alpha-engine-dashboard ``loaders/morning_signal_schedule.py``) — the
-    per-repo contract tests run both copies over the same fixture files,
-    so a divergence fails CI on whichever side drifted.
-    """
+    """What is wrong with a schedule file, in words; empty when it is valid. The console's editor
+    carries the same function, and both sides test it on the same files."""
     errors: list[str] = []
     if not isinstance(doc, dict):
         return ["manifest is not a JSON object"]
@@ -190,13 +137,7 @@ def validate_schedule_manifest(doc: object) -> list[str]:
 
 
 def _derive_keywords(topic: str) -> list[str]:
-    """Derive search-guard keywords from a topic string.
-
-    Lowercased word tokens longer than 3 chars, minus filler words,
-    de-duplicated in order. Used when the schedule entry doesn't declare
-    explicit ``keywords`` — good enough for the coverage guard's
-    case-insensitive substring matching over search queries.
-    """
+    """The words of a topic to look for in the searches: longer than 3 letters, no filler."""
     seen: set[str] = set()
     out: list[str] = []
     for token in re.findall(r"[a-z0-9]+", topic.lower()):
@@ -230,26 +171,9 @@ def load_schedule_override(
     run_date: str,
     edition: str,
 ) -> dict | None:
-    """Load the schedule manifest and return today's normalized entry.
+    """The entry for this date and edition, with its defaults filled in, or ``None``.
 
-    Returns ``None`` immediately when the feature is disabled (the
-    default) — no S3 call, zero behavior change. When enabled:
-
-    * missing manifest (``NoSuchKey``) → INFO + ``None`` — an unseeded
-      schedule is normal, not a failure; no report.
-    * any other read / parse / schema failure → ``problems.report`` +
-      ``None`` — regular programming ships (fail-soft; see module
-      docstring for the recorded surfaces).
-    * manifest valid but no entry for ``run_date``, or the entry's
-      ``editions`` (default ``["am"]``; ``["am","pm"]`` for skip)
-      doesn't contain the LITERAL run ``edition`` arg → ``None``,
-      silent.
-
-    Note on editions: matching uses the literal ``edition`` argument
-    ("am"/"pm") that :func:`script.generate_script` was invoked with —
-    NOT the coverage guard's ``effective_edition`` (which becomes
-    "weekend" on non-trading days). Weekend runs are invoked with
-    ``edition="am"``, so the default ``editions: ["am"]`` matches them.
+    ``edition`` is "am" or "pm" also on a weekend.
     """
     sched_cfg = config.get("schedule") or {}
     if not sched_cfg.get("enabled"):
@@ -313,20 +237,7 @@ def load_schedule_override(
 
 
 def format_schedule_directive(entry: dict, edition_label: str) -> str:
-    """Render a normalized schedule entry as the injected user-message block.
-
-    The directive sits in the user message alongside the (optional) news
-    block — after it, before the generate-instruction — so the cacheable
-    static system prompt is untouched (same placement rationale as
-    ``news_context``). The mandatory verbatim-opener instruction stays at
-    the very end of the user message regardless.
-
-    ``skip`` entries never reach generation (``episode.main`` no-ops
-    before ``generate_script``); returning ``""`` here is the defensive
-    backstop for a direct caller that got one anyway.
-    """
-    if entry["mode"] == "skip":
-        return ""
+    """What the user message says about the day's entry."""
     guidance = entry["guidance"] or "(none)"
     if entry["mode"] == "override":
         return (
@@ -358,28 +269,8 @@ def format_schedule_directive(entry: dict, edition_label: str) -> str:
 
 
 def derived_topic_guard(entry: dict) -> dict | None:
-    """Build the per-run ``required_search_topics`` guard for an entry.
-
-    Plugs the scheduled topic into the existing coverage machinery
-    (search-and-aired check + forced-``tool_choice`` recovery in
-    ``script.generate_script``) so a scheduled deep dive is demonstrably
-    researched live, not written from training memory.
-
-    CRITICAL: the returned guard carries NO ``editions`` key. The guard
-    is built per-run for THIS run only, and the coverage machinery
-    filters topics by ``effective_edition`` — which is ``"weekend"`` on
-    non-trading days even though the run's literal edition is ``"am"``.
-    An ``editions: ["am"]`` guard would therefore be silently skipped on
-    every weekend deep dive (exactly the primary use case). No key =
-    applies to whatever edition is running (see
-    ``search_telemetry.unmet_required_topics``).
-
-    Returns ``None`` when no usable keywords exist (a keywordless guard
-    cannot gate — same rule as the config-declared topics) and for
-    ``skip`` entries (nothing airs, nothing to guard).
-    """
-    if entry["mode"] == "skip":
-        return None
+    """The day's topic as a required search topic, so that it is searched for and not written from
+    memory. It names no ``editions``: a weekend run counts as "weekend" there and would skip it."""
     keywords = entry.get("keywords") or []
     if not keywords:
         return None
@@ -393,14 +284,7 @@ def derived_topic_guard(entry: dict) -> dict | None:
 def record_applied(
     config: dict, run_date: str, edition: str, entry: dict
 ) -> None:
-    """Write the best-effort applied marker after a successful injection.
-
-    ``schedule/applied/{date}-{edition}.json`` is the console's ✅ badge
-    source (published artifacts alone can't show whether an override was
-    applied — per-episode metadata stays local to the box). Best-effort
-    by construction: a marker-write failure is WARNed, never raised — it
-    must not block TTS/publish of an episode that generated fine.
-    """
+    """Tell the console that the entry took effect. A failed write only logs a warning."""
     sched_cfg = config.get("schedule") or {}
     bucket = sched_cfg.get("s3_bucket") or config.get("s3_bucket")
     if not bucket:

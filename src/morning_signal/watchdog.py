@@ -84,7 +84,7 @@ class FeedUndelivered(Exception):
     Missing or malformed ``feed.xml``, no item for the expected date and
     edition, or an enclosure whose object is missing or empty. A fresh MP3
     beside an old feed is exactly this: subscribers never see the episode
-    (alpha-engine-config-I12901).
+   .
     """
 
 

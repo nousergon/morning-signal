@@ -1,4 +1,4 @@
-"""Tests for tts_polly, _concat_mp3s, _adjust_speed, and main() orchestration."""
+"""Tests for the Polly engine, the speed step, generate_script and main()."""
 
 from __future__ import annotations
 
@@ -32,17 +32,7 @@ def aws_env(monkeypatch):
     monkeypatch.setenv("AWS_DEFAULT_REGION", REGION)
 
 
-# ── _chunk_text + _concat_mp3s ───────────────────────────────────────────────
-
-
-def test_concat_mp3s_joins_files(fresh_ge_module, tmp_path):
-    a = tmp_path / "a.mp3"
-    b = tmp_path / "b.mp3"
-    a.write_bytes(b"AAA")
-    b.write_bytes(b"BBB")
-    out = tmp_path / "out.mp3"
-    tts._concat_mp3s([a, b], out)
-    assert out.read_bytes() == b"AAABBB"
+# ── speed ───────────────────────────────────────────────
 
 
 def test_adjust_speed_shortens_real_audio_with_the_bundled_ffmpeg(fresh_ge_module, tmp_path, monkeypatch):
@@ -56,7 +46,7 @@ def test_adjust_speed_shortens_real_audio_with_the_bundled_ffmpeg(fresh_ge_modul
     assert len(pcm) / 2 / 24000 == pytest.approx(4, abs=0.1)
 
 
-# ── tts_polly (via moto Polly mock) ──────────────────────────────────────────
+# ── Polly (via moto Polly mock) ──────────────────────────────────────────
 
 
 @mock_aws
@@ -66,7 +56,7 @@ def test_tts_polly_synthesizes_and_writes_mp3(
     """Short script → one chunk, no concat, no speed adjust."""
     sample_config["tts"]["speed"] = 1.0  # disable ffmpeg path so test stays pure-mock
     out = tmp_path / "ep.mp3"
-    tts.tts_polly("Hello world.", out, sample_config)
+    tts.synthesize("Hello world.", out, sample_config)
     assert out.exists()
     assert out.stat().st_size > 0
 
@@ -75,11 +65,11 @@ def test_tts_polly_synthesizes_and_writes_mp3(
 def test_tts_polly_multi_chunk_concats(
     fresh_ge_module, aws_env, sample_config, tmp_path, monkeypatch
 ):
-    """Long script forces _chunk_text to produce >1 chunks → _concat_mp3s fires."""
+    """A script over the limit is spoken in several calls."""
     sample_config["tts"]["speed"] = 1.0
     long_script = ("This is a sentence. " * 200).strip()
     out = tmp_path / "ep.mp3"
-    tts.tts_polly(long_script, out, sample_config)
+    tts.synthesize(long_script, out, sample_config)
     assert out.exists()
 
 
@@ -98,7 +88,7 @@ def test_tts_polly_applies_speed_adjust(
         return MagicMock(returncode=0)
 
     with patch("subprocess.run", side_effect=fake_run):
-        tts.tts_polly("Hello world.", out, sample_config)
+        tts.synthesize("Hello world.", out, sample_config)
     assert out.read_bytes() == b"ADJUSTED"
 
 

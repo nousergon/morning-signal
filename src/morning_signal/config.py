@@ -159,13 +159,8 @@ def parse_skip_dates(config: dict) -> frozenset[str]:
     return frozenset(validated)
 
 
-#: Default floor, in spoken words, below which a generated script is not an
-#: episode (alpha-engine-config-I11831). Measured basis: 30 AM editions
-#: 2026-09-03 -> 10-02 had a lowest *normal* script of ~758 words and one
-#: outlier of ~200 words that aired as a 53-second episode; the August
-#: short-output incident aired 25 s - 1 min episodes of <= ~296 words. 500 sits
-#: 2.5x above the outlier and 0.66x below the lowest normal edition. The value
-#: is the operator's call: override with ``min_script_words`` in config.
+#: Below this many words a script is not an episode. A normal one has 750 or more; a failed one
+#: that once went out had 200.
 DEFAULT_MIN_SCRIPT_WORDS = 500
 
 
