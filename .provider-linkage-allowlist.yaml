@@ -9,15 +9,12 @@ entries:
   - path: pyproject.toml
     pattern: "anthropic:dist"
     reason: >-
-      The package depends on the `anthropic` SDK directly: telemetry
-      type-hints `anthropic.types.Message` (cost/search telemetry), and the
-      self-hosted default `claude._anthropic_default_spec` dispatches through
-      krepis's anthropic transport. Also matches the PyPI `keywords` list.
-      An SSM (fleet) install must set `llm`, which names a krepis router
-      group (aws.py; claude.py raises LLMConfigError otherwise); a non-SSM
-      self-host install brings its own key. Short expiry: decide whether the
-      self-host default moves to a group before renewing.
-    expires: "2026-12-31"
+      `krepis[anthropic]` for the self-hosted default
+      (`claude._anthropic_default_spec`), which brings its own key and
+      dispatches through krepis. Also matches the PyPI `keywords` list. An SSM
+      install must set `llm`, which names a krepis router group (claude.py
+      raises LLMConfigError otherwise).
+    expires: "2027-04-30"
     tracking: alpha-engine-config-I9295
   - path: src/morning_signal/aws.py
     pattern: "anthropic:env_key"
@@ -27,7 +24,7 @@ entries:
       blocks boot; a MORNING_SIGNAL_USE_SSM=1 install with `llm` unset raises
       LLMConfigError instead of falling back to it. Fleet production addresses
       a krepis router group.
-    expires: "2026-12-31"
+    expires: "2027-04-30"
     tracking: alpha-engine-config-I9295
   - path: src/morning_signal/aws.py
     pattern: "openrouter:env_key"
@@ -36,7 +33,7 @@ entries:
       OSS self-host default and an explicit openrouter pin on the `llm` flip
       surface. Absent on most installs and never blocks boot; fleet production
       addresses a krepis router group.
-    expires: "2026-12-31"
+    expires: "2027-04-30"
     tracking: alpha-engine-config-I9295
   - path: src/morning_signal/episode.py
     pattern: "anthropic:env_key"
@@ -107,5 +104,19 @@ entries:
       Test-only: sets or deletes the variable with a fake value to exercise
       credential hydration, missing-key errors or a fallback spec. A test
       fixture, not a call site.
+    expires: "2027-04-30"
+    tracking: alpha-engine-config-I9295
+  - path: tests/test_news_context.py
+    pattern: "anthropic:sdk_client"
+    reason: >-
+      Test-only: imports the SDK's `Usage` type, so that a mocked reply has the
+      real fields. No client is made.
+    expires: "2027-04-30"
+    tracking: alpha-engine-config-I9295
+  - path: tests/test_orchestration.py
+    pattern: "anthropic:sdk_client"
+    reason: >-
+      Test-only: imports the SDK's `Usage` type, so that a mocked reply has the
+      real fields. No client is made.
     expires: "2027-04-30"
     tracking: alpha-engine-config-I9295
