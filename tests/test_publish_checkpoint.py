@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 from contextlib import nullcontext
 from pathlib import Path
 
@@ -64,8 +63,7 @@ def _bucket():
 
 
 def _run(ge, monkeypatch, *flags, date=DATE):
-    monkeypatch.setattr(sys, "argv", ["generate_episode.py", "--date", date, "--edition", EDITION, *flags])
-    ge.main()
+    ge.main(date, EDITION, **{flag[2:].replace("-", "_"): True for flag in flags})
 
 
 def _meta(ge):

@@ -15,6 +15,8 @@ from moto import mock_aws
 from morning_signal import script as script_writer
 from morning_signal import config as _config
 from morning_signal import problems
+from morning_signal import request
+from morning_signal import tts
 
 pytestmark = pytest.mark.usefixtures("no_archive")
 
@@ -39,7 +41,7 @@ def test_concat_mp3s_joins_files(fresh_ge_module, tmp_path):
     a.write_bytes(b"AAA")
     b.write_bytes(b"BBB")
     out = tmp_path / "out.mp3"
-    fresh_ge_module._concat_mp3s([a, b], out)
+    tts._concat_mp3s([a, b], out)
     assert out.read_bytes() == b"AAABBB"
 
 
@@ -49,7 +51,7 @@ def test_adjust_speed_shortens_real_audio_with_the_bundled_ffmpeg(fresh_ge_modul
     exe = imageio_ffmpeg.get_ffmpeg_exe()
     mp3 = tmp_path / "x.mp3"
     subprocess.run([exe, "-f", "lavfi", "-i", "sine=duration=6", "-ar", "24000", str(mp3)], check=True, capture_output=True)
-    fresh_ge_module._adjust_speed(mp3, 1.5)
+    tts._adjust_speed(mp3, 1.5)
     pcm = subprocess.run([exe, "-i", str(mp3), "-f", "s16le", "-"], check=True, capture_output=True).stdout
     assert len(pcm) / 2 / 24000 == pytest.approx(4, abs=0.1)
 
@@ -64,7 +66,7 @@ def test_tts_polly_synthesizes_and_writes_mp3(
     """Short script → one chunk, no concat, no speed adjust."""
     sample_config["tts"]["speed"] = 1.0  # disable ffmpeg path so test stays pure-mock
     out = tmp_path / "ep.mp3"
-    fresh_ge_module.tts_polly("Hello world.", out, sample_config)
+    tts.tts_polly("Hello world.", out, sample_config)
     assert out.exists()
     assert out.stat().st_size > 0
 
@@ -77,7 +79,7 @@ def test_tts_polly_multi_chunk_concats(
     sample_config["tts"]["speed"] = 1.0
     long_script = ("This is a sentence. " * 200).strip()
     out = tmp_path / "ep.mp3"
-    fresh_ge_module.tts_polly(long_script, out, sample_config)
+    tts.tts_polly(long_script, out, sample_config)
     assert out.exists()
 
 
@@ -96,7 +98,7 @@ def test_tts_polly_applies_speed_adjust(
         return MagicMock(returncode=0)
 
     with patch("subprocess.run", side_effect=fake_run):
-        fresh_ge_module.tts_polly("Hello world.", out, sample_config)
+        tts.tts_polly("Hello world.", out, sample_config)
     assert out.read_bytes() == b"ADJUSTED"
 
 
@@ -141,7 +143,7 @@ def test_generate_script_passes_edition_to_user_message(fresh_ge_module, tmp_pat
     anth_mock, client = _make_anthropic_mock("Today's script.")
     with patch.dict(sys.modules, {"anthropic": anth_mock}), \
          patch.object(_config, "PROMPT_FILE", prompt_path):
-        out = fresh_ge_module.generate_script(
+        out = script_writer.generate_script(
             {"claude_model": "claude-sonnet-4-6", "max_tokens": 100, "min_grounding_citations": 0}, "2026-05-14", "am"
         )
     # Mock returned "Today's script." (no canonical opener) — post-process
@@ -178,7 +180,7 @@ def test_generate_script_exits_on_empty_response(fresh_ge_module, tmp_path):
     with patch.dict(sys.modules, {"anthropic": anth_mock}), \
          patch.object(_config, "PROMPT_FILE", prompt_path):
         try:
-            fresh_ge_module.generate_script(
+            script_writer.generate_script(
                 {"claude_model": "x", "max_tokens": 1, "min_grounding_citations": 0}, "2026-05-14", "am"
             )
         except SystemExit as e:
@@ -194,7 +196,7 @@ def test_generate_script_pm_edition_label(fresh_ge_module, tmp_path):
     anth_mock, client = _make_anthropic_mock("PM script.")
     with patch.dict(sys.modules, {"anthropic": anth_mock}), \
          patch.object(_config, "PROMPT_FILE", prompt_path):
-        out = fresh_ge_module.generate_script(
+        out = script_writer.generate_script(
             {"claude_model": "x", "max_tokens": 1, "min_grounding_citations": 0}, "2026-05-14", "pm"
         )
     _, kwargs = client.messages.create.call_args
@@ -216,7 +218,7 @@ def test_generate_script_weekend_uses_weekend_prompt_and_prefill(fresh_ge_module
     with patch.dict(sys.modules, {"anthropic": anth_mock}), \
          patch.object(_config, "PROMPT_FILE", weekday_prompt), \
          patch.object(_config, "PROMPT_WEEKEND_FILE", weekend_prompt):
-        out = fresh_ge_module.generate_script(
+        out = script_writer.generate_script(
             {"claude_model": "x", "max_tokens": 1, "min_grounding_citations": 0}, "2026-05-16", "am"
         )
 
@@ -246,7 +248,7 @@ def test_generate_script_web_search_max_uses_is_configurable(fresh_ge_module, tm
     anth_mock, client = _make_anthropic_mock("script body")
     with patch.dict(sys.modules, {"anthropic": anth_mock}), \
          patch.object(_config, "PROMPT_FILE", prompt_path):
-        fresh_ge_module.generate_script(
+        script_writer.generate_script(
             {"claude_model": "x", "max_tokens": 1, "web_search_max_uses": 5, "min_grounding_citations": 0},
             "2026-05-14",
             "am",
@@ -267,7 +269,7 @@ def test_generate_script_loads_personal_prompt(fresh_ge_module, tmp_path):
     anth_mock, client = _make_anthropic_mock("script body")
     with patch.dict(sys.modules, {"anthropic": anth_mock}), \
          patch.object(_config, "PROMPT_FILE", personal_path):
-        fresh_ge_module.generate_script(
+        script_writer.generate_script(
             {"claude_model": "x", "max_tokens": 1, "min_grounding_citations": 0},
             "2026-05-28", "am",
         )
@@ -280,22 +282,22 @@ def test_generate_script_loads_personal_prompt(fresh_ge_module, tmp_path):
 
 def test_is_non_trading_day_weekend_and_holiday(fresh_ge_module):
     # Saturday + Sunday
-    assert fresh_ge_module.is_non_trading_day("2026-05-16") is True
-    assert fresh_ge_module.is_non_trading_day("2026-05-17") is True
+    assert request.is_non_trading_day("2026-05-16") is True
+    assert request.is_non_trading_day("2026-05-17") is True
     # Weekday
-    assert fresh_ge_module.is_non_trading_day("2026-05-14") is False
+    assert request.is_non_trading_day("2026-05-14") is False
     # Memorial Day 2026 (NYSE closed)
-    assert fresh_ge_module.is_non_trading_day("2026-05-25") is True
+    assert request.is_non_trading_day("2026-05-25") is True
 
 
 def test_opening_line_variants(fresh_ge_module):
-    assert fresh_ge_module.opening_line("am", weekend=False) == "Welcome to Morning Signal."
+    assert request.opening_line("am", weekend=False) == "Welcome to Morning Signal."
     assert (
-        fresh_ge_module.opening_line("pm", weekend=False)
+        request.opening_line("pm", weekend=False)
         == "Welcome to Morning Signal, evening edition."
     )
     assert (
-        fresh_ge_module.opening_line("am", weekend=True)
+        request.opening_line("am", weekend=True)
         == "Welcome to Morning Signal, weekend edition."
     )
 
@@ -406,7 +408,7 @@ def test_generate_script_prepends_opener_when_model_drops_it(fresh_ge_module, tm
     anth_mock, _ = _make_anthropic_mock("Here is today's briefing.")
     with patch.dict(sys.modules, {"anthropic": anth_mock}), \
          patch.object(_config, "PROMPT_FILE", prompt_path):
-        out = fresh_ge_module.generate_script(
+        out = script_writer.generate_script(
             {"claude_model": "x", "max_tokens": 1, "min_grounding_citations": 0}, "2026-05-14", "am"
         )
     assert out.startswith("Welcome to Morning Signal.")
@@ -426,7 +428,7 @@ def test_generate_script_does_not_double_prepend_when_model_obeys(fresh_ge_modul
     )
     with patch.dict(sys.modules, {"anthropic": anth_mock}), \
          patch.object(_config, "PROMPT_FILE", prompt_path):
-        out = fresh_ge_module.generate_script(
+        out = script_writer.generate_script(
             {"claude_model": "x", "max_tokens": 1, "min_grounding_citations": 0}, "2026-05-14", "am"
         )
     assert out.count("Welcome to Morning Signal.") == 1
@@ -449,7 +451,7 @@ def test_generate_script_aborts_when_no_search_results(fresh_ge_module, tmp_path
          patch.object(_config, "PROMPT_FILE", prompt_path), \
          patch.object(script_writer, "record_search_events", return_value=0):
         with pytest.raises(RuntimeError, match="zero citations"):
-            fresh_ge_module.generate_script(
+            script_writer.generate_script(
                 {"claude_model": "x", "max_tokens": 1}, "2026-05-14", "am"
             )
 
@@ -464,7 +466,7 @@ def test_generate_script_passes_when_grounding_guard_disabled(fresh_ge_module, t
     with patch.dict(sys.modules, {"anthropic": anth_mock}), \
          patch.object(_config, "PROMPT_FILE", prompt_path), \
          patch.object(script_writer, "record_search_events", return_value=3):
-        out = fresh_ge_module.generate_script(
+        out = script_writer.generate_script(
             {"claude_model": "x", "max_tokens": 1, "min_grounding_citations": 0},
             "2026-05-14", "am",
         )
@@ -482,7 +484,7 @@ def test_generate_script_zero_search_allowed_when_guard_disabled(fresh_ge_module
     with patch.dict(sys.modules, {"anthropic": anth_mock}), \
          patch.object(_config, "PROMPT_FILE", prompt_path), \
          patch.object(script_writer, "record_search_events", return_value=0):
-        out = fresh_ge_module.generate_script(
+        out = script_writer.generate_script(
             {"claude_model": "x", "max_tokens": 1, "min_grounding_citations": 0},
             "2026-05-14", "am",
         )
@@ -512,7 +514,7 @@ def test_generate_script_publishes_with_alert_when_required_topic_unmet(
              script_writer, "unmet_required_topics",
              return_value=["MAGA Pulse", "Anti-MAGA / Heterodox-Right Pulse"],
          ):
-        out = fresh_ge_module.generate_script(
+        out = script_writer.generate_script(
             {
                 "claude_model": "x",
                 "max_tokens": 1,
@@ -550,7 +552,7 @@ def test_generate_script_required_topics_fatal_flag_restores_abort(
          patch.object(script_writer, "record_search_events", return_value=8), \
          patch.object(script_writer, "unmet_required_topics", return_value=["MAGA Pulse"]):
         with pytest.raises(RuntimeError, match="required search topic"):
-            fresh_ge_module.generate_script(
+            script_writer.generate_script(
                 {
                     "claude_model": "x",
                     "max_tokens": 1,
@@ -578,11 +580,10 @@ def test_main_dedup_skips_when_episode_exists(
     monkeypatch.setattr(_config, "CONFIG_FILE", cfg)
     make_episode("2026-05-14", "am")
 
-    monkeypatch.setattr(sys, "argv", ["generate_episode.py", "--date", "2026-05-14", "--edition", "am"])
 
     monkeypatch.setattr(fresh_ge_module, "verify_publication", lambda *a: "the feed has it")
     # No anthropic / polly mocks needed — main() should bail before touching them
-    fresh_ge_module.main()
+    fresh_ge_module.main("2026-05-14", "am")
 
 
 @mock_aws
@@ -599,15 +600,9 @@ def test_main_full_pipeline_script_only(
     monkeypatch.setattr(_config, "PROMPT_FILE", prompt)
 
     anth_mock, _ = _make_anthropic_mock("Today's full briefing.")
-    monkeypatch.setattr(sys, "argv", [
-        "generate_episode.py",
-        "--date", "2026-05-14",
-        "--edition", "pm",
-        "--script-only",
-    ])
 
     with patch.dict(sys.modules, {"anthropic": anth_mock}):
-        fresh_ge_module.main()
+        fresh_ge_module.main("2026-05-14", "pm", script_only=True)
 
     assert (tmp_scripts_dir / "2026-05-14-pm.md").exists()
     assert (tmp_episodes_dir / "2026-05-14-pm.json").exists()
@@ -627,18 +622,16 @@ def test_main_dry_run_exits_before_api_calls(
     prompt = tmp_path / "prompt.md"
     prompt.write_text("# prompt")
     monkeypatch.setattr(_config, "CONFIG_FILE", cfg)
+    monkeypatch.setattr(_config, "PROMPT_WEEKEND_FILE", prompt)
     monkeypatch.setattr(_config, "PROMPT_FILE", prompt)
 
     called = []
     monkeypatch.setattr(fresh_ge_module, "generate_script", lambda *a, **kw: called.append("claude"))
-    monkeypatch.setattr(fresh_ge_module, "tts_polly", lambda *a, **kw: called.append("polly"))
+    monkeypatch.setattr(fresh_ge_module, "synthesize", lambda *a, **kw: called.append("polly"))
     monkeypatch.setattr(fresh_ge_module, "publish_to_s3", lambda *a, **kw: called.append("s3"))
 
-    monkeypatch.setattr(sys, "argv", [
-        "morning-signal", "--date", "2026-05-14", "--edition", "am", "--dry-run",
-    ])
     with caplog.at_level("INFO"):
-        fresh_ge_module.main()
+        fresh_ge_module.main("2026-05-14", "am", dry_run=True)
 
     assert called == []  # no API calls
     assert any("DRY RUN" in r.message for r in caplog.records)
@@ -657,18 +650,15 @@ def test_main_skips_pm_on_non_trading_day(
 
     called = []
     monkeypatch.setattr(fresh_ge_module, "generate_script", lambda *a, **kw: called.append("claude"))
-    monkeypatch.setattr(fresh_ge_module, "tts_polly", lambda *a, **kw: called.append("polly"))
+    monkeypatch.setattr(fresh_ge_module, "synthesize", lambda *a, **kw: called.append("polly"))
     monkeypatch.setattr(fresh_ge_module, "publish_to_s3", lambda *a, **kw: called.append("s3"))
 
     # 2026-05-16 is a Saturday
-    monkeypatch.setattr(sys, "argv", [
-        "morning-signal", "--date", "2026-05-16", "--edition", "pm",
-    ])
     with caplog.at_level("INFO"):
-        fresh_ge_module.main()
+        fresh_ge_module.main("2026-05-16", "pm")
 
     assert called == []
-    assert any("Skipping PM edition" in r.message for r in caplog.records)
+    assert any("non-trading day" in r.message for r in caplog.records)
     # No script / metadata written for the skipped edition
     assert not (tmp_scripts_dir / "2026-05-16-pm.md").exists()
     assert not (tmp_episodes_dir / "2026-05-16-pm.json").exists()
@@ -688,7 +678,6 @@ def test_main_default_edition_auto_detected(
     (tmp_episodes_dir / "2026-05-14-pm.json").write_text(json.dumps({"audio_file": "/x.mp3"}))
 
     monkeypatch.setattr(fresh_ge_module, "_default_edition", lambda: "pm")
-    monkeypatch.setattr(sys, "argv", ["generate_episode.py", "--date", "2026-05-14"])
 
     monkeypatch.setattr(fresh_ge_module, "verify_publication", lambda *a: "the feed has it")
-    fresh_ge_module.main()  # dedup-bail, no AWS/Claude calls
+    fresh_ge_module.main("2026-05-14")  # dedup-bail, no AWS/Claude calls

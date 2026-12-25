@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sys
 
 import pytest
 
@@ -75,10 +74,7 @@ def _generate_env(monkeypatch, tmp_path):
 @pytest.mark.parametrize("edition", ["am", "pm"])
 def test_generate_skips_both_editions_on_skip_date(_generate_env, monkeypatch, edition):
     episode, calls = _generate_env
-    monkeypatch.setattr(
-        sys, "argv", ["generate_episode.py", "--date", SKIP_DATE, "--edition", edition]
-    )
-    episode.main()  # clean return, no exception, no generation
+    episode.main(SKIP_DATE, edition)  # clean return, no exception, no generation
     assert calls == []
 
 
@@ -86,24 +82,16 @@ def test_generate_runs_normally_on_non_skip_date(_generate_env, monkeypatch):
     """A trading day NOT in the list must reach generation (proves the guard
     is date-scoped, not a blanket off-switch)."""
     episode, calls = _generate_env
-    monkeypatch.setattr(
-        sys, "argv", ["generate_episode.py", "--date", "2026-07-08", "--edition", "am"]
-    )
     with pytest.raises(AssertionError, match="must not run on a skip date"):
-        episode.main()
+        episode.main("2026-07-08", "am")
     assert calls == ["generate_script"]
 
 
 def test_generate_force_overrides_skip_date(_generate_env, monkeypatch):
     """--force is the explicit 'produce it anyway' override."""
     episode, calls = _generate_env
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        ["generate_episode.py", "--date", SKIP_DATE, "--edition", "am", "--force"],
-    )
     with pytest.raises(AssertionError, match="must not run on a skip date"):
-        episode.main()
+        episode.main(SKIP_DATE, "am", force=True)
     assert calls == ["generate_script"]
 
 
@@ -155,11 +143,8 @@ def test_watchdog_still_checks_non_skip_date(_watchdog_env):
 
 # ── stale skip_dates reconciliation warning ─────────────────────────────────
 #
-# Root cause of the 2026-07-10 incident: skip_dates and the console schedule
-# manifest are independent skip mechanisms, and skip_dates is checked first.
-# An operator who migrates to the console manifest but forgets to clear an
-# old skip_dates entry gets a silently-eaten episode. These tests lock in the
-# warning that now fires whenever both mechanisms are live at once.
+# The two are independent, and a date left in the list after moving to the manifest skips an
+# episode without a word.
 
 
 def test_warns_and_alerts_when_skip_dates_stale_alongside_schedule_manifest(monkeypatch, tmp_path):
@@ -180,14 +165,12 @@ def test_warns_and_alerts_when_skip_dates_stale_alongside_schedule_manifest(monk
         _episode, "generate_script", lambda *a, **k: pytest.fail("must not run")
     )
 
-    monkeypatch.setattr(
-        sys, "argv", ["generate_episode.py", "--date", SKIP_DATE, "--edition", "am"]
-    )
+    monkeypatch.setattr(_episode, "load_schedule_override", lambda *a: None)
     with pytest.raises(SystemExit) as ended:
-        _episode.main()  # skip_dates still wins the guard below
+        _episode.main(SKIP_DATE, "am")  # skip_dates still wins the guard below
 
     assert ended.value.code == 3
-    assert ["skip_dates` is non-empty" in p for p in problems.reported] == [True]
+    assert ["skip_dates` is not empty" in p for p in problems.reported] == [True]
 
 
 def test_no_warning_when_schedule_manifest_disabled(monkeypatch, tmp_path):
@@ -208,7 +191,4 @@ def test_no_warning_when_schedule_manifest_disabled(monkeypatch, tmp_path):
         _episode, "generate_script", lambda *a, **k: pytest.fail("must not run")
     )
 
-    monkeypatch.setattr(
-        sys, "argv", ["generate_episode.py", "--date", SKIP_DATE, "--edition", "am"]
-    )
-    _episode.main()  # no SystemExit
+    _episode.main(SKIP_DATE, "am")  # no SystemExit

@@ -13,7 +13,6 @@ scheduled-skip suppression.
 from __future__ import annotations
 
 import json
-import sys
 
 import boto3
 import pytest
@@ -537,11 +536,7 @@ def test_episode_main_scheduled_skip_no_generation(_episode_env, monkeypatch):
         episode, "load_schedule_override",
         lambda config, d, e: dict(skip_entry),
     )
-    monkeypatch.setattr(
-        sys, "argv",
-        ["generate_episode.py", "--date", "2026-07-09", "--edition", "am"],
-    )
-    episode.main()  # clean return: no generation, marker recorded
+    episode.main("2026-07-09", "am")  # clean return: no generation, marker recorded
     assert state["generate_calls"] == []
     assert state["applied"] == [("2026-07-09", "am", "skip")]
 
@@ -553,12 +548,8 @@ def test_episode_main_force_overrides_scheduled_skip(_episode_env, monkeypatch):
         episode, "load_schedule_override",
         lambda config, d, e: dict(skip_entry),
     )
-    monkeypatch.setattr(
-        sys, "argv",
-        ["generate_episode.py", "--date", "2026-07-09", "--edition", "am", "--force"],
-    )
     with pytest.raises(AssertionError, match="stop after generate_script"):
-        episode.main()
+        episode.main("2026-07-09", "am", force=True)
     # Forced past a skip = regular programming: entry explicitly None.
     assert state["generate_calls"] == [None]
     assert state["applied"] == []
@@ -573,12 +564,8 @@ def test_episode_main_passes_override_entry_to_generate(_episode_env, monkeypatc
         episode, "load_schedule_override",
         lambda config, d, e: dict(entry),
     )
-    monkeypatch.setattr(
-        sys, "argv",
-        ["generate_episode.py", "--date", "2026-07-04", "--edition", "am"],
-    )
     with pytest.raises(AssertionError, match="stop after generate_script"):
-        episode.main()
+        episode.main("2026-07-04", "am")
     assert len(state["generate_calls"]) == 1
     assert state["generate_calls"][0]["mode"] == "override"
 

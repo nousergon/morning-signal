@@ -1,28 +1,46 @@
-"""Episode orchestrator: main() + dedup + edition helpers + metadata."""
+"""One run, one episode: what is due, making it, and publishing it once."""
 
 from __future__ import annotations
 
-import argparse
 import json
 import logging
 import os
 import sys
 import tempfile
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Callable
+from zoneinfo import ZoneInfo
+
+import boto3
+import imageio_ffmpeg
+from rich.console import Console
+from rich.progress import Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
 
 from morning_signal import archive as _archive
 from morning_signal import aws as _aws
 from morning_signal import config as _config
-from morning_signal import problems
-from morning_signal.script import generate_script
+from morning_signal import models, problems
+from morning_signal.config import load_prompt
 from morning_signal.feed import shown_episodes
-from morning_signal.schedule_override import load_schedule_override, record_applied
 from morning_signal.publish import publish_to_s3
+from morning_signal.request import is_non_trading_day
+from morning_signal.schedule_override import load_schedule_override, record_applied
+from morning_signal.script import generate_script
 from morning_signal.tts import synthesize
 from morning_signal.watchdog import check_feed_delivers
 
 log = logging.getLogger("morning-signal")
+
+# When each edition is made, by the Pacific clock.
+GENERATE_SLOT_HOUR = {"am": 5, "pm": 17}
+_PACIFIC = "America/Los_Angeles"
+
+# Shared with the log handler, so that log lines and the spinner do not overwrite each other.
+CONSOLE = Console()
 
 
 def _episode_stem(date_str: str, edition: str) -> str:
@@ -40,17 +58,7 @@ def save_script(script: str, date_str: str, edition: str) -> Path:
 
 
 def _derive_title(schedule_entry: dict | None) -> str | None:
-    """Episode title override for a schedule-driven "custom episode".
-
-    ``None`` for regular programming — ``feed.py`` falls back to the
-    default ``"Morning Signal — {date} {EDITION}"`` title in that case.
-    Only ``override`` entries (the episode REPLACES regular programming
-    with the scheduled deep-dive topic) get a derived title; ``extend``
-    entries still air the regular lineup plus one extra segment, so they
-    keep the default title. Deterministic — built directly from the
-    operator-entered ``topic`` field (the custom prompt itself), not an
-    extra LLM call reinterpreting it.
-    """
+    """The title of an episode devoted to a scheduled topic. ``None``: the feed's usual title."""
     if schedule_entry and schedule_entry.get("mode") == "override":
         return f"Morning Signal — {schedule_entry['topic']}"
     return None
@@ -74,8 +82,7 @@ def save_metadata(
     """Record a GENERATED episode. Publication is recorded separately.
 
     ``published_at`` starts as None and is set only by :func:`mark_published`
-    after the subscribed feed is verified to carry the episode
-    (alpha-engine-config-I12901). Local audio is not delivery.
+    after the subscribed feed is verified to carry the episode. Local audio is not delivery.
     ``staged``: both files still wait beside their final names.
     """
     meta = {
@@ -182,364 +189,185 @@ def verify_publication(config: dict, date_str: str, edition: str) -> str:
     return check_feed_delivers(config, date_str, edition)
 
 
-def _is_day_off(config: dict, date_str: str, edition: str) -> bool:
-    """Whether no episode is expected: a skip date, a scheduled skip, or an evening without trading."""
-    if date_str in _config.parse_skip_dates(config) or (edition == "pm" and is_non_trading_day(date_str)):
-        return True
-    entry = load_schedule_override(config, date_str, edition)
-    return bool(entry and entry["mode"] == "skip")
+def day_off(config: dict, date_str: str, edition: str, schedule_entry: dict | None, force: bool = False) -> str | None:
+    """Why no episode is expected, or ``None``.
+
+    ``force`` is an operator who wants one on a skipped day. It does not bring back the evening
+    edition of a day without trading: that day's one episode is the longer morning one.
+    """
+    if not force and date_str in _config.parse_skip_dates(config):
+        return "the date is in config skip_dates"
+    if not force and schedule_entry and schedule_entry["mode"] == "skip":
+        return "the schedule manifest skips it"
+    if edition == "pm" and is_non_trading_day(date_str):
+        return "non-trading day, whose only episode is the morning one"
+    return None
+
+
+def _pacific_now() -> datetime:
+    """Date and edition both come from this clock. A UTC one is already on the next day when the
+    evening edition is made."""
+    return datetime.now(ZoneInfo(_PACIFIC))
 
 
 def _default_edition() -> str:
-    """Default edition by Pacific clock: 'am' if PT hour < 12, else 'pm'.
-
-    Must use Pacific time explicitly — system clocks may be UTC, so
-    datetime.now().hour at the 5 PM PT firing (= 0/1 UTC) would wrongly
-    return 'am'. zoneinfo ships with Python 3.9+ and resolves DST
-    automatically against the tzdata package.
-    """
-    from zoneinfo import ZoneInfo
-    return "am" if datetime.now(ZoneInfo("America/Los_Angeles")).hour < 12 else "pm"
+    return "am" if _pacific_now().hour < 12 else "pm"
 
 
 def _default_date() -> str:
-    """Default episode date by Pacific clock ('YYYY-MM-DD').
-
-    Must use Pacific time for the SAME reason as `_default_edition` — the
-    box clock is UTC, so a 5 PM PT firing has already rolled to the next
-    UTC calendar day. Stamping the date in UTC (naive `datetime.now()`)
-    mis-assigns the Friday-evening PM to Saturday (skipped as a
-    non-trading day) and the Sunday-evening PM to Monday (wrongly
-    shipped). Deriving date AND edition from the same Pacific `now`
-    keeps an edition on the calendar day it actually airs: PM ships
-    Mon-Fri evenings, skips Sat/Sun.
-    """
-    from zoneinfo import ZoneInfo
-    return datetime.now(ZoneInfo("America/Los_Angeles")).strftime("%Y-%m-%d")
-
-
-# Nominal Pacific-clock generate slot per edition (README: AM 05:00 PT is the
-# production timer; PM 17:00 PT is the documented-but-currently-unused second
-# edition). Mirrors the boundary `_default_edition` uses (noon PT).
-GENERATE_SLOT_HOUR = {"am": 5, "pm": 17}
+    return _pacific_now().strftime("%Y-%m-%d")
 
 
 def hours_since_generate_slot(edition: str) -> float:
-    """Pacific-clock hours elapsed since today's expected generate slot for `edition`.
-
-    Negative when the slot hasn't happened yet today. Lets a caller (the
-    watchdog) recognize invocations far outside the intended "shortly after
-    generate" check window — e.g. a systemd timer re-armed by an unrelated
-    infra reinstall hours later — instead of treating an old but genuinely
-    fresh-so-far episode as evidence of staleness.
-    """
-    from zoneinfo import ZoneInfo
-    now = datetime.now(ZoneInfo("America/Los_Angeles"))
+    """Hours since today's slot for this edition, negative before it. The watchdog uses it to
+    tell a check at an odd hour from a missing episode."""
+    now = _pacific_now()
     slot = now.replace(hour=GENERATE_SLOT_HOUR[edition], minute=0, second=0, microsecond=0)
     return (now - slot).total_seconds() / 3600.0
 
 
-# Convenience re-exports so tests + downstream code can use
-# `from morning_signal import episode as ge; ge._chunk_text(...)` etc.
-# This mirrors the pre-refactor single-module surface. Listed in
-# ``__all__`` so static analyzers (CodeQL's py/unused-import, etc.)
-# treat them as intentional re-exports rather than dead imports.
-from morning_signal.aws import _aws_client, _load_runner_session, _maybe_load_from_ssm  # noqa: E402,F401
-from morning_signal.request import EDITION_LABELS, is_non_trading_day, opening_line  # noqa: E402,F401
-from morning_signal.config import load_config, load_prompt  # noqa: E402,F401
-from morning_signal.tts import _adjust_speed, _chunk_text, _concat_mp3s, tts_google, tts_polly  # noqa: E402,F401
+def _dry_run_report(config: dict, date: str, edition: str) -> None:
+    """Log what a run would use, without calling anything."""
+    def show(name: str, value: object) -> None:
+        log.info(f"  {name + ':':<18} {value}")
 
-__all__ = [
-    "EDITION_LABELS",
-    "GENERATE_SLOT_HOUR",
-    "_adjust_speed",
-    "_aws_client",
-    "_chunk_text",
-    "_concat_mp3s",
-    "_default_date",
-    "_default_edition",
-    "_episode_stem",
-    "_load_runner_session",
-    "_make_progress",
-    "_maybe_load_from_ssm",
-    "generate_script",
-    "hours_since_generate_slot",
-    "is_non_trading_day",
-    "load_config",
-    "load_prompt",
-    "main",
-    "opening_line",
-    "publish_to_s3",
-    "save_metadata",
-    "save_script",
-    "synthesize",
-    "tts_google",
-    "tts_polly",
-]
-
-# Mutable module-level paths + AWS session live in their canonical homes
-# (config.py for paths, aws.py for session). Tests historically read these
-# off the same module they reload, so a __getattr__ shim forwards lookups
-# to the canonical homes — preserves `episode.CONFIG_FILE` semantics while
-# allowing `_maybe_load_from_ssm` to mutate `_config.CONFIG_FILE` and have
-# the change visible through both surfaces.
-_FORWARDED_ATTRS = {
-    "CONFIG_FILE": ("config", "CONFIG_FILE"),
-    "PROMPT_FILE": ("config", "PROMPT_FILE"),
-    "PROMPT_WEEKEND_FILE": ("config", "PROMPT_WEEKEND_FILE"),
-    "EPISODES_DIR": ("config", "EPISODES_DIR"),
-    "SCRIPTS_DIR": ("config", "SCRIPTS_DIR"),
-    "FEED_FILE": ("config", "FEED_FILE"),
-    "_AWS_SESSION": ("aws", "_AWS_SESSION"),
-}
-
-
-def __getattr__(name: str):
-    if name in _FORWARDED_ATTRS:
-        mod_name, attr = _FORWARDED_ATTRS[name]
-        target = _config if mod_name == "config" else _aws
-        return getattr(target, attr)
-    raise AttributeError(f"module 'morning_signal.episode' has no attribute {name!r}")
-
-
-def _dry_run_report(config: dict, args) -> None:
-    """Print a setup-validation summary without making any API calls."""
-    import os
-    log.info(f"DRY RUN — would generate {args.edition.upper()} edition for {args.date}")
-    log.info(f"  Claude model:      {config.get('claude_model')}")
-    log.info(f"  Anthropic key:     {'set (' + str(len(os.environ.get('ANTHROPIC_API_KEY', ''))) + ' chars)' if os.environ.get('ANTHROPIC_API_KEY') else 'MISSING — wizard or env var needed'}")
-    log.info(f"  S3 bucket:         {config.get('s3_bucket')}")
-    log.info(f"  Feed base URL:     {config.get('base_url')}")
-    _tts = config.get('tts', {})
-    _tts_engine = _tts.get('engine', 'polly')
-    _tts_voice = _tts.get('google_voice') if _tts_engine == 'google' else f"{_tts.get('polly_voice')}/{_tts.get('polly_engine')}"
-    log.info(f"  TTS:               {_tts_engine} · {_tts_voice} · {_tts.get('speed')}x")
-    import imageio_ffmpeg
-    log.info(f"  ffmpeg:            {imageio_ffmpeg.get_ffmpeg_version()} at {imageio_ffmpeg.get_ffmpeg_exe()}")  # raises when none runs
-    # AWS reach check (no boto3 call — just the credential resolution)
-    try:
-        import boto3
-        creds = boto3.Session().get_credentials()
-        log.info(f"  AWS creds:         {'found' if creds else 'NOT FOUND'}")
-    except Exception as e:
-        log.info(f"  AWS creds:         error checking: {e}")
-    log.info(f"  Output dir:        {_config.EPISODES_DIR}")
-    if os.environ.get(_config.CONFIG_ENV_VAR):
-        log.info(f"  Prompts:           {_config.CONFIG_FILE} (weekday {len(load_prompt())} chars, "
-                 f"weekend {len(load_prompt(weekend=True))} chars)")
-    else:
-        log.info(f"  Prompt:            {_config.PROMPT_FILE} ({_config.PROMPT_FILE.stat().st_size if _config.PROMPT_FILE.exists() else 0} bytes)")
-        log.info(f"  Weekend prompt:    {_config.PROMPT_WEEKEND_FILE} ({_config.PROMPT_WEEKEND_FILE.stat().st_size if _config.PROMPT_WEEKEND_FILE.exists() else 0} bytes)")
-    nontd = is_non_trading_day(args.date)
-    log.info(f"  Trading day check: {args.date} → {'NON-TRADING (weekend/holiday)' if nontd else 'trading day'}")
-    if nontd and args.edition == "pm":
+    log.info(f"DRY RUN — would generate {edition.upper()} edition for {date}")
+    show("Model", models.declared_llm_spec(config))
+    show("S3 bucket", config.get("s3_bucket"))
+    show("Feed base URL", config.get("base_url"))
+    tts = config.get("tts", {})
+    engine = tts.get("engine", "polly")
+    voice = tts.get("google_voice") if engine == "google" else f"{tts.get('polly_voice')}/{tts.get('polly_engine')}"
+    show("TTS", f"{engine} · {voice} · {tts.get('speed')}x")
+    show("ffmpeg", f"{imageio_ffmpeg.get_ffmpeg_version()} at {imageio_ffmpeg.get_ffmpeg_exe()}")  # raises when none runs
+    show("AWS creds", "found" if boto3.Session().get_credentials() else "NOT FOUND")
+    show("Output dir", _config.EPISODES_DIR)
+    show("Prompts", f"weekday {len(load_prompt())} chars, weekend {len(load_prompt(weekend=True))} chars")
+    day_off = is_non_trading_day(date)
+    show("Trading day check", f"{date} → {'NON-TRADING (weekend/holiday)' if day_off else 'trading day'}")
+    if day_off and edition == "pm":
         log.info("  ↳ PM edition would be skipped (weekend AM ships the deeper edition).")
     log.info("Dry run complete — no API calls made, no files written.")
 
 
-def main():
-    """Run, then exit with :data:`problems.EXIT_PROBLEMS` if the finished run reported any."""
+def main(date: str | None = None, edition: str | None = None, **flags: bool) -> None:
+    """Make and publish one episode, by default today's current edition. ``flags``: see :func:`_run`.
+
+    Exits with :data:`problems.EXIT_PROBLEMS` when the run finished but reported a problem.
+    """
     problems.clear()
-    _run()
+    config = _aws.load_config()
+    _run(config, date or _default_date(), edition or _default_edition(), **flags)
     if problems.reported:
         sys.exit(problems.EXIT_PROBLEMS)
 
 
-def _run() -> None:
-    parser = argparse.ArgumentParser(description="Morning Signal podcast generator")
-    parser.add_argument("--date", default=None,
-                        help="Episode date (YYYY-MM-DD). Default: today on the Pacific clock.")
-    parser.add_argument("--edition", choices=["am", "pm"], default=None,
-                        help="Edition (am|pm). Default: inferred from clock (am if before noon PT).")
-    parser.add_argument("--script-only", action="store_true",
-                        help="Script only — no TTS, no publish")
-    parser.add_argument("--no-publish", action="store_true",
-                        help="Generate locally, skip S3")
-    parser.add_argument("--publish-only", action="store_true",
-                        help="Rebuild feed and re-publish existing episodes. Fails if the feed then lacks this edition")
-    parser.add_argument("--force", action="store_true",
-                        help="Force regenerate + re-upload even if episode already exists. With --publish-only: "
-                             "publish even if something in the live feed is lost by it")
-    parser.add_argument("--dry-run", action="store_true",
-                        help="Validate setup (config, prompt, env, AWS creds) without making any API calls")
-    args = parser.parse_args()
-
-    if args.date is None:
-        args.date = _default_date()
-    if args.edition is None:
-        args.edition = _default_edition()
-
-    _aws._AWS_SESSION = _aws._load_runner_session()
-    _aws._maybe_load_from_ssm()
-
-    config = _config.load_config()
-
-    if args.dry_run:
-        _dry_run_report(config, args)
+def _run(
+    config: dict,
+    date: str,
+    edition: str,
+    *,
+    script_only: bool = False,
+    no_publish: bool = False,
+    publish_only: bool = False,
+    force: bool = False,
+    dry_run: bool = False,
+) -> None:
+    if dry_run:
+        _dry_run_report(config, date, edition)
         return
-
     _config.EPISODES_DIR.mkdir(parents=True, exist_ok=True)
     _config.SCRIPTS_DIR.mkdir(parents=True, exist_ok=True)
     _finish_storing()  # what a run that was interrupted has left
 
-    # Reconciliation check: `skip_dates:` and the console schedule manifest
-    # (schedule.enabled) are two independent skip mechanisms, and the former
-    # is checked first below — a stale skip_dates entry left over after
-    # switching to the console calendar silently no-ops the run before the
-    # manifest is ever read. Root-caused 2026-07-10: an operator had removed
-    # the equivalent console schedule-manifest entry but the SSM skip_dates
-    # list still held the old date, eating that day's episode in silence.
     if (config.get("schedule") or {}).get("enabled") and _config.parse_skip_dates(config):
         problems.report(
-            "config `skip_dates` is non-empty while the console schedule "
-            "manifest (schedule.enabled: true) is also active — if this "
-            "list is stale, it will silently no-op a run before the "
-            "schedule manifest is ever checked."
+            "config `skip_dates` is not empty while the schedule manifest is also active. A date "
+            "left there skips an episode that the manifest expects."
         )
-
-    # Operator skip dates (config `skip_dates:`) suppress BOTH editions —
-    # days the listener can't listen (travel, vacation). Clean no-op (exit 0,
-    # no failure email); the watchdog honors the same list so the absent
-    # episode doesn't page. `--force` is the explicit manual override for
-    # "actually, produce it anyway"; --publish-only stays allowed (feed
-    # rebuilds don't create an episode).
-    if (
-        not args.publish_only
-        and not args.force
-        and args.date in _config.parse_skip_dates(config)
-    ):
-        log.info(
-            f"Skipping {args.edition} edition for {args.date}: date is in config "
-            f"skip_dates (use --force to generate anyway)."
-        )
-        return
-
-    # Console-scheduled entry for this date/edition (S3 schedule manifest,
-    # config-gated default OFF — see schedule_override.py). Loaded ONCE
-    # here and passed through to generate_script so the manifest is read a
-    # single time per run. A ``skip`` entry is the console-schedulable
-    # counterpart of the config skip_dates list above: same clean no-op,
-    # same --force / --publish-only overrides, same watchdog suppression.
-    # An unreadable manifest fails soft toward PRODUCING the regular episode
-    # (a pod you didn't want beats a missing pod).
     schedule_entry = None
-    if not args.publish_only:
-        schedule_entry = load_schedule_override(config, args.date, args.edition)
-    if schedule_entry and schedule_entry["mode"] == "skip":
-        if args.force:
-            log.info(
-                f"--force overrides the scheduled skip for {args.date}; "
-                f"generating regular programming."
-            )
-            schedule_entry = None
-        else:
-            log.info(
-                f"Skipping {args.edition} edition for {args.date}: scheduled "
-                f"skip in the schedule manifest (use --force to generate "
-                f"anyway)."
-            )
-            record_applied(config, args.date, args.edition, schedule_entry)
+    if not publish_only:
+        schedule_entry = load_schedule_override(config, date, edition)
+        reason = day_off(config, date, edition, schedule_entry, force)
+        if reason:
+            log.info(f"Skipping {edition} edition for {date}: {reason} (--force overrides a skipped date).")
+            if schedule_entry and schedule_entry["mode"] == "skip":
+                record_applied(config, date, edition, schedule_entry)
             return
+        if schedule_entry and schedule_entry["mode"] == "skip":
+            log.info(f"--force overrides the scheduled skip for {date}: regular programming.")
+            schedule_entry = None
 
-    # Non-trading-day PM editions are skipped: weekends + NYSE holidays
-    # ship a single deeper AM "weekend edition" instead. Cron fires both
-    # AM + PM every day; the PM fire on a non-trading day no-ops here
-    # without invoking Claude / Polly / S3 and without an error path
-    # (cron exit 0, no failure email).
-    if not args.publish_only and args.edition == "pm" and is_non_trading_day(args.date):
-        log.info(f"Skipping PM edition for {args.date}: non-trading day (weekend AM ships the deeper edition).")
-        return
-
-    if not (args.script_only or args.no_publish):
+    publishes = not (script_only or no_publish)
+    if publishes:
         _archive.restore(config)
-    # Front-door dedup: don't re-burn Claude+Polly+S3 on accidental re-runs.
-    # Only a VERIFIED delivery counts as done. A generated-but-unpublished
-    # episode (a publish or verify failure last time) resumes publication
-    # from its existing audio with no LLM/TTS call (alpha-engine-config-I12901).
-    state = "absent" if (args.publish_only or args.force) else _episode_state(args.date, args.edition)
-    if state == "published":
-        log.info(f"Episode {args.date}-{args.edition} already exists; skipping (use --force to regenerate).")
-        if not (args.script_only or args.no_publish):
-            verify_publication(config, args.date, args.edition)  # the feed may have lost it since
+    # Only a verified delivery counts as done. An episode that was made but not delivered is
+    # published from its existing audio, without paying for script and voice again.
+    state = "absent" if (publish_only or force) else _episode_state(date, edition)
+    if state == "published" or (state == "generated" and not publishes):
+        log.info(f"Episode {date}-{edition} already exists; skipping (use --force to regenerate).")
+        if publishes:
+            verify_publication(config, date, edition)  # the feed may have lost it since
         return
-    resume = state == "generated"
-    if resume and (args.script_only or args.no_publish):
-        log.info(
-            f"Episode {args.date}-{args.edition} is already generated and "
-            f"{'--script-only' if args.script_only else '--no-publish'} publishes "
-            f"nothing; skipping (use --force to regenerate)."
-        )
-        return
+    if state == "generated":
+        log.info(f"Episode {date}-{edition} was made but never verified as delivered; publishing it now.")
 
-    audio_path = None
-    if resume:
-        audio_path = _local_audio(_read_meta(args.date, args.edition))
-        log.info(
-            f"Episode {args.date}-{args.edition} was generated but its delivery "
-            f"was never verified; resuming publication from {audio_path.name} "
-            f"(no script or TTS regeneration)."
-        )
-    started = datetime.now()
-    progress = _make_progress()
-
+    started = time.monotonic()
     try:
-        with progress:
-            phase = progress.add_task("[bold blue]Initializing", total=None)
-            if not args.publish_only and not resume:
-                progress.update(phase, description="[bold blue]Generating script (Claude + web search)")
-                script = generate_script(
-                    config, args.date, args.edition,
-                    schedule_entry=schedule_entry,
-                )
-                script_path = save_script(script, args.date, args.edition)
-                title = _derive_title(schedule_entry)
-
-                if not args.script_only:
-                    _engine = config.get("tts", {}).get("engine", "polly")
-                    progress.update(phase, description=f"[bold blue]Synthesizing audio ({_engine})")
-                    _config.EPISODES_DIR.mkdir(parents=True, exist_ok=True)
-                    with tempfile.TemporaryDirectory(dir=_config.EPISODES_DIR, prefix=".making-") as making:
-                        audio = Path(making) / f"{_episode_stem(args.date, args.edition)}.mp3"
-                        synthesize(script, audio, config)
-                        audio_path = _store_episode(args.date, args.edition, audio, title)
-                elif _episode_state(args.date, args.edition) == "absent":
-                    _store_episode(args.date, args.edition, None, title)
-                else:
-                    log.info(f"The episode keeps its own script; the new one is {script_path}.")
-
-            if not args.script_only and not args.no_publish:
-                progress.update(phase, description="[bold blue]Publishing to S3")
-                # All that wait, not only this run's: a remake whose publish failed
-                # may be shorter than its live version, and must not stop later days.
-                own = (args.date, args.edition)
-                _archive.restore(config)  # another machine may have published while this one worked
-                waiting = _waiting_episodes(config, *own)
-                publish_to_s3(
-                    config, fresh_uploads={f"{_episode_stem(*e)}.mp3" for e in waiting},
-                    allow_loss=args.publish_only and args.force,
-                )
-                # The checkpoint follows VERIFIED delivery: the feed carries
-                # this episode and its enclosure is present and non-empty.
-                # Any failure above or here leaves the episode `generated`,
-                # so the next ordinary run resumes publication. --publish-only
-                # makes the same promise for an episode it did not make.
-                progress.update(phase, description="[bold blue]Verifying feed delivery")
-                for episode in waiting:
-                    mark_published(config, *episode, verify_publication(config, *episode))
-                if args.publish_only and own not in waiting and not _is_day_off(config, *own):
-                    verify_publication(config, *own)
-                _archive.keep_rest(config)
-
-            progress.update(phase, description="[bold green]Done", completed=1)
-
-        elapsed = (datetime.now() - started).total_seconds()
-        log.info(f"Done in {elapsed:.0f}s.")
+        with _progress() as step:
+            if not publish_only and state != "generated":
+                _make(config, date, edition, schedule_entry, script_only, step)
+            if publishes:
+                _publish(config, date, edition, publish_only, force, step)
     except BaseException as exc:
         log.error(f"FAILED: {type(exc).__name__}: {exc}")
         raise
+    log.info(f"Done in {time.monotonic() - started:.0f}s.")
 
-    if not args.script_only and not args.publish_only:
-        _report_short_script(config, args.date, args.edition)
+    if not script_only and not publish_only:
+        _report_short_script(config, date, edition)
+
+
+def _make(
+    config: dict, date: str, edition: str, schedule_entry: dict | None, script_only: bool, step: Callable[[str], None]
+) -> None:
+    step("Generating script")
+    script = generate_script(config, date, edition, schedule_entry=schedule_entry)
+    script_path = save_script(script, date, edition)
+    title = _derive_title(schedule_entry)
+    if not script_only:
+        step("Synthesizing audio")
+        with tempfile.TemporaryDirectory(dir=_config.EPISODES_DIR, prefix=".making-") as making:
+            audio = Path(making) / f"{_episode_stem(date, edition)}.mp3"
+            synthesize(script, audio, config)
+            _store_episode(date, edition, audio, title)
+    elif _episode_state(date, edition) == "absent":
+        _store_episode(date, edition, None, title)
+    else:
+        log.info(f"The episode keeps its own script; the new one is {script_path}.")
+
+
+def _publish(
+    config: dict, date: str, edition: str, publish_only: bool, force: bool, step: Callable[[str], None]
+) -> None:
+    """Publish every episode that waits, not only this run's: one whose publish failed must not
+    stop the later days. An episode counts as published once the feed delivers it; until then the
+    next run publishes it again."""
+    step("Publishing to S3")
+    own = (date, edition)
+    _archive.restore(config)  # another machine may have published while this one worked
+    waiting = _waiting_episodes(config, *own)
+    publish_to_s3(
+        config,
+        fresh_uploads={f"{_episode_stem(*e)}.mp3" for e in waiting},
+        allow_loss=publish_only and force,
+    )
+    step("Verifying feed delivery")
+    for episode in waiting:
+        mark_published(config, *episode, verify_publication(config, *episode))
+    if publish_only and own not in waiting and not day_off(config, *own, load_schedule_override(config, *own)):
+        verify_publication(config, *own)
+    _archive.keep_rest(config)
 
 
 def _report_short_script(config: dict, date_str: str, edition: str) -> None:
@@ -553,39 +381,10 @@ def _report_short_script(config: dict, date_str: str, edition: str) -> None:
         )
 
 
-# Shared Console between Progress and the RichHandler logging in cli._setup_logging.
-# Defining it here lets both modules import the same instance so they coordinate
-# cursor/redraw operations instead of stepping on each other.
-try:
-    from rich.console import Console as _RichConsole
-    _CONSOLE = _RichConsole()
-except ImportError:
-    _CONSOLE = None
-
-
-def _make_progress():
-    """Build a rich.progress context manager for TTY output, or a no-op for
-    non-TTY (so systemd journal / cron logs stay clean plain text).
-    """
-    import sys
-    if not sys.stdout.isatty() or _CONSOLE is None:
-        return _NullProgress()
-    try:
-        from rich.progress import Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
-        return Progress(
-            SpinnerColumn(),
-            TextColumn("{task.description}"),
-            TimeElapsedColumn(),
-            console=_CONSOLE,
-            transient=False,
-        )
-    except ImportError:
-        return _NullProgress()
-
-
-class _NullProgress:
-    """No-op stand-in for rich.Progress when running in non-TTY contexts."""
-    def __enter__(self): return self
-    def __exit__(self, *_): return False
-    def add_task(self, description: str, total=None): return 0
-    def update(self, *args, **kwargs): pass
+@contextmanager
+def _progress() -> Iterator[Callable[[str], None]]:
+    """A spinner that names the current step. Nothing is shown outside a terminal."""
+    columns = (SpinnerColumn(), TextColumn("[bold blue]{task.description}"), TimeElapsedColumn())
+    with Progress(*columns, console=CONSOLE, disable=not sys.stdout.isatty()) as bar:
+        task = bar.add_task("Starting", total=None)
+        yield lambda text: bar.update(task, description=text)

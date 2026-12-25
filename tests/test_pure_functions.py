@@ -7,6 +7,7 @@ from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
+from morning_signal import tts
 
 
 def test_episode_stem_am(fresh_ge_module):
@@ -18,13 +19,13 @@ def test_episode_stem_pm(fresh_ge_module):
 
 
 def test_chunk_text_single_sentence_fits(fresh_ge_module):
-    chunks = fresh_ge_module._chunk_text("Hello world.", max_len=100)
+    chunks = tts._chunk_text("Hello world.", max_len=100)
     assert chunks == ["Hello world."]
 
 
 def test_chunk_text_splits_at_sentence_boundary(fresh_ge_module):
     # Two short sentences with max_len that forces a split between them
-    chunks = fresh_ge_module._chunk_text("First sentence. Second sentence.", max_len=20)
+    chunks = tts._chunk_text("First sentence. Second sentence.", max_len=20)
     assert len(chunks) == 2
     assert chunks[0] == "First sentence."
     assert chunks[1] == "Second sentence."
@@ -33,14 +34,14 @@ def test_chunk_text_splits_at_sentence_boundary(fresh_ge_module):
 def test_chunk_text_oversize_single_sentence(fresh_ge_module):
     # A single sentence longer than max_len should still come through (not silently dropped)
     long = "A " * 100 + "."
-    chunks = fresh_ge_module._chunk_text(long, max_len=50)
+    chunks = tts._chunk_text(long, max_len=50)
     assert len(chunks) >= 1
     assert all(c for c in chunks)
 
 
 def test_chunk_text_handles_punctuation_variants(fresh_ge_module):
     text = "Question? Statement. Exclamation! Done."
-    chunks = fresh_ge_module._chunk_text(text, max_len=20)
+    chunks = tts._chunk_text(text, max_len=20)
     # All four sentences should end up across the chunks without loss
     rejoined = " ".join(chunks)
     assert "Question?" in rejoined

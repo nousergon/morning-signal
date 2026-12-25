@@ -229,3 +229,11 @@ def _maybe_load_from_ssm() -> None:
         f"SSM: loaded {'secrets' if os.environ.get(_config.CONFIG_ENV_VAR) else 'config + prompt + secrets'} "
         f"(tmpdir={tmpdir})"
     )
+
+
+def load_config() -> dict:
+    """Sign in, fetch the production settings where there are any, and return the config."""
+    global _AWS_SESSION
+    _AWS_SESSION = _load_runner_session()
+    _maybe_load_from_ssm()
+    return _config.load_config()

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sys
 
 import pytest
 from typer.testing import CliRunner
@@ -66,53 +65,35 @@ def test_subscribe_respects_s3_prefix(runner, tmp_path, monkeypatch):
 # ── generate (routing) ───────────────────────────────────────────────────────
 
 
-def test_generate_dispatches_to_episode_main(runner, monkeypatch):
-    """`morning-signal generate --script-only` should call episode.main()
-    with the right argv after typer parses the flags.
-    """
+FLAGS = ("script_only", "no_publish", "publish_only", "force", "dry_run")
+
+
+@pytest.fixture
+def episode_calls(monkeypatch):
+    """What each call of episode.main got: date, edition and the flags that were set."""
     calls = []
-
-    def fake_main():
-        calls.append(list(sys.argv))
-
-    monkeypatch.setattr("morning_signal.episode.main", fake_main)
-    result = runner.invoke(
-        app, ["generate", "--date", "2026-05-14", "--edition", "pm", "--script-only"]
+    monkeypatch.setattr(
+        "morning_signal.episode.main",
+        lambda date, edition, **flags: calls.append((date, edition, {f for f, on in flags.items() if on})),
     )
+    return calls
+
+
+def test_generate_passes_date_and_edition(runner, episode_calls):
+    result = runner.invoke(app, ["generate", "--date", "2026-05-14", "--edition", "pm"])
     assert result.exit_code == 0, result.stdout
-    assert calls, "episode.main was not invoked"
-    argv = calls[0]
-    assert argv[0] == "morning-signal"
-    assert "--date" in argv
-    assert "2026-05-14" in argv
-    assert "--edition" in argv
-    assert "pm" in argv
-    assert "--script-only" in argv
+    assert episode_calls == [("2026-05-14", "pm", set())]
+
+
+@pytest.mark.parametrize("flag", FLAGS)
+def test_generate_passes_each_flag_as_itself(runner, episode_calls, flag):
+    assert runner.invoke(app, ["generate", f"--{flag.replace('_', '-')}"]).exit_code == 0
+    assert episode_calls == [(None, None, {flag})]
 
 
 def test_generate_rejects_bad_edition(runner):
     result = runner.invoke(app, ["generate", "--edition", "xx"])
     assert result.exit_code == 2
-    assert "Invalid" in result.stdout or "Invalid" in (result.stderr or "")
-
-
-def test_generate_no_flags_translates_cleanly(runner, monkeypatch):
-    """No flags → argv stays minimal, episode.main applies its own defaults."""
-    seen = []
-    monkeypatch.setattr("morning_signal.episode.main", lambda: seen.append(list(sys.argv)))
-    result = runner.invoke(app, ["generate"])
-    assert result.exit_code == 0, result.stdout
-    assert seen == [["morning-signal"]]
-
-
-def test_generate_dry_run_flag_forwarded(runner, monkeypatch):
-    """--dry-run must reach episode.main() through the typer argv translation."""
-    seen = []
-    monkeypatch.setattr("morning_signal.episode.main", lambda: seen.append(list(sys.argv)))
-    result = runner.invoke(app, ["generate", "--dry-run"])
-    assert result.exit_code == 0, result.stdout
-    assert seen, "episode.main was not invoked"
-    assert "--dry-run" in seen[0]
 
 
 # ── preview ──────────────────────────────────────────────────────────────────
@@ -129,17 +110,17 @@ def test_preview_overrides_prompt_file_and_runs_script_only(runner, tmp_path, mo
     monkeypatch.setattr(_config, "CONFIG_FILE", settings)
     monkeypatch.setattr(_config, "PREVIEW_PROMPT_FILE", None)
     seen_prompt = []
-    seen_argv = []
+    seen_flags = []
 
-    def fake_main():
+    def fake_main(date, edition, **flags):
         seen_prompt.extend([_config.load_prompt(), _config.load_prompt(weekend=True)])
-        seen_argv.append(list(sys.argv))
+        seen_flags.append(flags)
 
     monkeypatch.setattr("morning_signal.episode.main", fake_main)
     result = runner.invoke(app, ["preview", str(custom_prompt)])
     assert result.exit_code == 0, result.stdout
     assert seen_prompt == ["# Custom prompt for preview"] * 2
-    assert "--script-only" in seen_argv[0]
+    assert seen_flags == [{"script_only": True}]
 
 
 def test_preview_errors_on_missing_prompt_file(runner, tmp_path):

@@ -11,6 +11,8 @@ from pathlib import Path
 import boto3
 import pytest
 from moto import mock_aws
+from morning_signal import aws as _aws
+from morning_signal import config as _config
 
 
 REGION_S3 = "us-west-2"
@@ -30,16 +32,16 @@ def aws_env(monkeypatch):
 
 
 def test_aws_client_uses_default_chain_when_session_none(fresh_ge_module, aws_env):
-    fresh_ge_module._AWS_SESSION = None
-    c = fresh_ge_module._aws_client("s3", region_name=REGION_S3)
+    _aws._AWS_SESSION = None
+    c = _aws._aws_client("s3", region_name=REGION_S3)
     # boto3.client returns a botocore client; just confirm we got *something* boto-shaped.
     assert hasattr(c, "list_buckets")
 
 
 def test_aws_client_routes_through_session_when_set(fresh_ge_module, aws_env):
     sess = boto3.Session(region_name=REGION_S3)
-    fresh_ge_module._AWS_SESSION = sess
-    c = fresh_ge_module._aws_client("s3")
+    _aws._AWS_SESSION = sess
+    c = _aws._aws_client("s3")
     assert hasattr(c, "list_buckets")
     # Confirm region propagation
     assert c.meta.region_name == REGION_S3
@@ -51,7 +53,7 @@ def test_aws_client_routes_through_session_when_set(fresh_ge_module, aws_env):
 @mock_aws
 def test_load_runner_session_returns_none_without_env_var(fresh_ge_module, monkeypatch):
     monkeypatch.delenv("MORNING_SIGNAL_RUNNER_ROLE_ARN", raising=False)
-    assert fresh_ge_module._load_runner_session() is None
+    assert _aws._load_runner_session() is None
 
 
 @mock_aws
@@ -77,7 +79,7 @@ def test_load_runner_session_assumes_role_when_env_set(
     role_arn = "arn:aws:iam::123456789012:role/test-runner"
     monkeypatch.setenv("MORNING_SIGNAL_RUNNER_ROLE_ARN", role_arn)
 
-    session = fresh_ge_module._load_runner_session()
+    session = _aws._load_runner_session()
     assert session is not None
     # The returned session should have credentials present (moto provides fake ones).
     assert session.get_credentials() is not None
@@ -89,11 +91,11 @@ def test_load_runner_session_assumes_role_when_env_set(
 @mock_aws
 def test_maybe_load_from_ssm_is_noop_without_flag(fresh_ge_module, monkeypatch):
     monkeypatch.delenv("MORNING_SIGNAL_USE_SSM", raising=False)
-    before_config = fresh_ge_module.CONFIG_FILE
-    before_prompt = fresh_ge_module.PROMPT_FILE
-    fresh_ge_module._maybe_load_from_ssm()
-    assert fresh_ge_module.CONFIG_FILE == before_config
-    assert fresh_ge_module.PROMPT_FILE == before_prompt
+    before_config = _config.CONFIG_FILE
+    before_prompt = _config.PROMPT_FILE
+    _aws._maybe_load_from_ssm()
+    assert _config.CONFIG_FILE == before_config
+    assert _config.PROMPT_FILE == before_prompt
 
 
 def _seed_ssm_and_s3(
@@ -155,14 +157,14 @@ def test_maybe_load_from_ssm_fetches_and_overrides_paths(
 
     _seed_ssm_and_s3(prompt_md="# Test prompt")
 
-    fresh_ge_module._maybe_load_from_ssm()
+    _aws._maybe_load_from_ssm()
 
     # Paths should have been redirected to a tmpdir
-    assert "morning-signal-" in str(fresh_ge_module.CONFIG_FILE)
-    assert "morning-signal-" in str(fresh_ge_module.PROMPT_FILE)
+    assert "morning-signal-" in str(_config.CONFIG_FILE)
+    assert "morning-signal-" in str(_config.PROMPT_FILE)
     # config-yaml from SSM, prompt.md from S3
-    assert "s3_bucket: test-bucket" in fresh_ge_module.CONFIG_FILE.read_text()
-    assert fresh_ge_module.PROMPT_FILE.read_text() == "# Test prompt"
+    assert "s3_bucket: test-bucket" in _config.CONFIG_FILE.read_text()
+    assert _config.PROMPT_FILE.read_text() == "# Test prompt"
     # ANTHROPIC_API_KEY should have been exported into env
     assert os.environ["ANTHROPIC_API_KEY"] == "sk-fake-key"
 
@@ -185,7 +187,7 @@ def test_maybe_load_from_ssm_tolerates_missing_anthropic_key(
 
     _seed_ssm_and_s3(anthropic_key=None)
 
-    fresh_ge_module._maybe_load_from_ssm()
+    _aws._maybe_load_from_ssm()
 
     assert "ANTHROPIC_API_KEY" not in os.environ
 
@@ -202,7 +204,7 @@ def test_maybe_load_from_ssm_anthropic_local_override_wins(
 
     _seed_ssm_and_s3(anthropic_key="ssm-key")
 
-    fresh_ge_module._maybe_load_from_ssm()
+    _aws._maybe_load_from_ssm()
 
     assert os.environ["ANTHROPIC_API_KEY"] == "local-override-key"
 
@@ -218,7 +220,7 @@ def test_maybe_load_from_ssm_materializes_gcp_key(fresh_ge_module, aws_env, monk
     key_json = '{"type": "service_account", "project_id": "morning-signal"}'
     _seed_ssm_and_s3(extra_ssm_params={"/morning-signal/gcp-tts-key": key_json})
 
-    fresh_ge_module._maybe_load_from_ssm()
+    _aws._maybe_load_from_ssm()
 
     path = os.environ["GOOGLE_APPLICATION_CREDENTIALS"]
     assert "morning-signal-" in path
@@ -234,7 +236,7 @@ def test_maybe_load_from_ssm_no_gcp_key_leaves_env_unset(fresh_ge_module, aws_en
     monkeypatch.delenv("GOOGLE_APPLICATION_CREDENTIALS", raising=False)
     _seed_ssm_and_s3()  # no gcp key seeded
 
-    fresh_ge_module._maybe_load_from_ssm()
+    _aws._maybe_load_from_ssm()
 
     assert "GOOGLE_APPLICATION_CREDENTIALS" not in os.environ
 
@@ -248,7 +250,7 @@ def test_maybe_load_from_ssm_local_gcp_override_wins(fresh_ge_module, aws_env, m
     monkeypatch.setenv("GOOGLE_APPLICATION_CREDENTIALS", "/local/key.json")
     _seed_ssm_and_s3(extra_ssm_params={"/morning-signal/gcp-tts-key": '{"x": 1}'})
 
-    fresh_ge_module._maybe_load_from_ssm()
+    _aws._maybe_load_from_ssm()
 
     assert os.environ["GOOGLE_APPLICATION_CREDENTIALS"] == "/local/key.json"
 
@@ -275,7 +277,7 @@ def test_maybe_load_from_ssm_fails_loudly_when_s3_bucket_missing_from_config(
     )
 
     with pytest.raises(RuntimeError, match="s3_bucket"):
-        fresh_ge_module._maybe_load_from_ssm()
+        _aws._maybe_load_from_ssm()
 
 
 @mock_aws
@@ -293,10 +295,10 @@ def test_maybe_load_from_ssm_loads_optional_weekend_prompt(
         prompt_weekend_md="weekend deep dive",
     )
 
-    fresh_ge_module._maybe_load_from_ssm()
+    _aws._maybe_load_from_ssm()
 
-    assert fresh_ge_module.PROMPT_FILE.read_text() == "weekday"
-    assert fresh_ge_module.PROMPT_WEEKEND_FILE.read_text() == "weekend deep dive"
+    assert _config.PROMPT_FILE.read_text() == "weekday"
+    assert _config.PROMPT_WEEKEND_FILE.read_text() == "weekend deep dive"
 
 
 @mock_aws
@@ -315,10 +317,10 @@ def test_maybe_load_from_ssm_weekend_optional_falls_back_when_absent_from_s3(
 
     import logging
     with caplog.at_level(logging.WARNING):
-        fresh_ge_module._maybe_load_from_ssm()
+        _aws._maybe_load_from_ssm()
 
     # Fallback: weekend path equals weekday path
-    assert fresh_ge_module.PROMPT_WEEKEND_FILE == fresh_ge_module.PROMPT_FILE
+    assert _config.PROMPT_WEEKEND_FILE == _config.PROMPT_FILE
     # WARN was emitted
     assert any("prompt_weekend.md" in r.message for r in caplog.records)
 
@@ -340,7 +342,7 @@ def test_maybe_load_from_ssm_loads_openrouter_key_when_present(
         "/morning-signal/openrouter-api-key": "sk-or-fake-key",
     })
 
-    fresh_ge_module._maybe_load_from_ssm()
+    _aws._maybe_load_from_ssm()
 
     assert os.environ["OPENROUTER_API_KEY"] == "sk-or-fake-key"
 
@@ -358,7 +360,7 @@ def test_maybe_load_from_ssm_tolerates_missing_openrouter_key(
 
     _seed_ssm_and_s3()  # no openrouter key seeded
 
-    fresh_ge_module._maybe_load_from_ssm()
+    _aws._maybe_load_from_ssm()
 
     assert "OPENROUTER_API_KEY" not in os.environ
 
@@ -377,7 +379,7 @@ def test_maybe_load_from_ssm_openrouter_local_override_wins(
         "/morning-signal/openrouter-api-key": "ssm-key",
     })
 
-    fresh_ge_module._maybe_load_from_ssm()
+    _aws._maybe_load_from_ssm()
 
     assert os.environ["OPENROUTER_API_KEY"] == "local-override-key"
 
@@ -481,7 +483,7 @@ def test_config_file_leaves_only_the_secrets_to_fetch(fresh_ge_module, aws_env, 
     )
     config = importlib.reload(sys.modules["morning_signal.config"])
     try:
-        fresh_ge_module._maybe_load_from_ssm()
+        _aws._maybe_load_from_ssm()
         assert os.environ["ANTHROPIC_API_KEY"] == "sk-fake-key"
         assert config.load_config() == settings
         assert (config.load_prompt(), config.load_prompt(weekend=True)) == ("monday", "saturday")

@@ -19,6 +19,7 @@ from moto import mock_aws
 from morning_signal import request
 from morning_signal import config as _config
 from morning_signal import news_context as nc
+from morning_signal import script as script_writer
 
 REGION = "us-west-2"
 
@@ -330,7 +331,7 @@ def test_generate_script_injects_news_block_when_enabled(fresh_ge_module, tmp_pa
     with patch.dict(sys.modules, {"anthropic": anth_mock}), patch.object(
         _config, "PROMPT_FILE", prompt_path
     ), patch.object(request, "load_news_context", return_value=fake_block):
-        fresh_ge_module.generate_script(
+        script_writer.generate_script(
             {"claude_model": "x", "max_tokens": 1, "min_grounding_citations": 0}, "2026-05-14", "am"
         )
 
@@ -360,7 +361,7 @@ def test_generate_script_no_injection_when_context_empty(fresh_ge_module, tmp_pa
     with patch.dict(sys.modules, {"anthropic": anth_mock}), patch.object(
         _config, "PROMPT_FILE", prompt_path
     ), patch.object(request, "load_news_context", return_value=""):
-        fresh_ge_module.generate_script(
+        script_writer.generate_script(
             {"claude_model": "x", "max_tokens": 1, "min_grounding_citations": 0}, "2026-05-14", "am"
         )
 

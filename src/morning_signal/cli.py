@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 import os
 import sys
+from enum import Enum
 from pathlib import Path
 from typing import Optional
 
@@ -71,6 +72,14 @@ def _load_env_files() -> None:
             # Permissions or read errors shouldn't crash the CLI; just skip.
             continue
 
+
+class Edition(str, Enum):
+    am = "am"
+    pm = "pm"
+
+
+EDITION_OPTION = typer.Option(None, "--edition", help="Which edition. Default: by the Pacific clock.")
+
 app = typer.Typer(
     name="morning-signal",
     help="Auto-generated daily briefing podcast: Claude + Polly + S3.",
@@ -82,37 +91,16 @@ app = typer.Typer(
 
 
 def _setup_logging() -> None:
-    """Configure logging. In TTY contexts, route through rich.logging.RichHandler
-    bound to the same Console as the Progress spinner — log lines render cleanly
-    above the spinner instead of butting up against its elapsed-time counter.
-    Non-TTY contexts (systemd journal, cron) keep the plain stdlib StreamHandler.
-    """
+    """Plain lines for a journal; in a terminal, lines that share the spinner's console."""
+    handlers: list[logging.Handler] = [logging.StreamHandler()]
+    fmt = "%(asctime)s [%(levelname)s] %(message)s"
     if sys.stdout.isatty():
-        try:
-            from rich.logging import RichHandler
-            from morning_signal.episode import _CONSOLE
-            handlers = [RichHandler(
-                console=_CONSOLE,
-                show_time=True,
-                show_path=False,
-                rich_tracebacks=True,
-                markup=False,
-            )]
-            fmt = "%(message)s"
-        except ImportError:
-            handlers = None
-            fmt = "%(asctime)s [%(levelname)s] %(message)s"
-    else:
-        handlers = None
-        fmt = "%(asctime)s [%(levelname)s] %(message)s"
+        from rich.logging import RichHandler
 
-    logging.basicConfig(
-        level=logging.INFO,
-        format=fmt,
-        datefmt="[%H:%M:%S]",
-        handlers=handlers,
-        force=True,
-    )
+        from morning_signal.episode import CONSOLE
+        handlers = [RichHandler(console=CONSOLE, show_path=False, rich_tracebacks=True)]
+        fmt = "%(message)s"
+    logging.basicConfig(level=logging.INFO, format=fmt, datefmt="[%H:%M:%S]", handlers=handlers, force=True)
     # Quiet anthropic's httpx INFO line so the progress region isn't noisy.
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("anthropic").setLevel(logging.WARNING)
@@ -125,11 +113,7 @@ def generate(
         "--date",
         help="Episode date (YYYY-MM-DD). Defaults to today.",
     ),
-    edition: Optional[str] = typer.Option(
-        None,
-        "--edition",
-        help="Edition (am|pm). Default: inferred from Pacific clock.",
-    ),
+    edition: Optional[Edition] = EDITION_OPTION,
     script_only: bool = typer.Option(
         False, "--script-only", help="Generate the script only — skip TTS + S3 publish."
     ),
@@ -151,29 +135,16 @@ def generate(
     """Generate + publish today's episode."""
     _setup_logging()
 
-    # Translate typer kwargs to argv form expected by episode.main().
-    argv = ["morning-signal"]
-    if date:
-        argv += ["--date", date]
-    if edition:
-        if edition not in ("am", "pm"):
-            typer.echo(f"Invalid --edition {edition!r}; must be 'am' or 'pm'.", err=True)
-            raise typer.Exit(code=2)
-        argv += ["--edition", edition]
-    if script_only:
-        argv.append("--script-only")
-    if no_publish:
-        argv.append("--no-publish")
-    if publish_only:
-        argv.append("--publish-only")
-    if force:
-        argv.append("--force")
-    if dry_run:
-        argv.append("--dry-run")
-
-    from morning_signal.episode import main as episode_main
-    sys.argv = argv
-    episode_main()
+    from morning_signal import episode
+    episode.main(
+        date,
+        edition.value if edition else None,
+        script_only=script_only,
+        no_publish=no_publish,
+        publish_only=publish_only,
+        force=force,
+        dry_run=dry_run,
+    )
 
 
 @app.command()
@@ -189,9 +160,7 @@ def preview(
     date: str = typer.Option(
         None, "--date", help="Episode date for the preview script. Defaults to today."
     ),
-    edition: Optional[str] = typer.Option(
-        None, "--edition", help="Edition (am|pm). Default: inferred from Pacific clock."
-    ),
+    edition: Optional[Edition] = EDITION_OPTION,
 ) -> None:
     """Cheap script-only run using an alternate prompt file.
 
@@ -202,15 +171,8 @@ def preview(
     from morning_signal import config as _config
     _config.PREVIEW_PROMPT_FILE = prompt_file
 
-    argv = ["morning-signal", "--script-only"]
-    if date:
-        argv += ["--date", date]
-    if edition:
-        argv += ["--edition", edition]
-
-    from morning_signal.episode import main as episode_main
-    sys.argv = argv
-    episode_main()
+    from morning_signal import episode
+    episode.main(date, edition.value if edition else None, script_only=True)
 
 
 @app.command()
@@ -218,14 +180,9 @@ def subscribe() -> None:
     """Print the feed URL + Apple Podcasts deep link."""
     _setup_logging()
 
-    from morning_signal import aws as _aws
-    from morning_signal.config import load_config
+    from morning_signal import aws
 
-    # Pull the runner-role session + SSM config in case we're invoked on the EC2.
-    _aws._AWS_SESSION = _aws._load_runner_session()
-    _aws._maybe_load_from_ssm()
-
-    config = load_config()
+    config = aws.load_config()
     base_url = config["base_url"].rstrip("/")
     prefix = config.get("s3_prefix", "").strip("/")
     if prefix:
@@ -250,9 +207,7 @@ def watchdog(
     date: str = typer.Option(
         None, "--date", help="Episode date (YYYY-MM-DD). Defaults to today (Pacific)."
     ),
-    edition: Optional[str] = typer.Option(
-        None, "--edition", help="Edition (am|pm). Default: inferred from Pacific clock."
-    ),
+    edition: Optional[Edition] = EDITION_OPTION,
     max_age_hours: float = typer.Option(
         6.0, "--max-age-hours", help="Alert if the episode's S3 object is older than this."
     ),
@@ -266,89 +221,38 @@ def watchdog(
         ),
     ),
 ) -> None:
-    """Verify today's episode actually landed in S3 (outcome-based health check).
+    """Check that today's episode is in the bucket and in the feed; exit 1 when it is not.
 
-    Exits 0 when the episode is present + fresh, 1 otherwise. Run it on a timer
-    shortly after the generate slot to catch the SILENT failure modes the
-    exit status of ``generate`` cannot show, above all a timer that never
-    fired. A bootstrap failure here is a non-zero exit too.
-
-    Invocations outside the ``--generate-window-hours`` tolerance of the
-    edition's expected generate slot exit 0 with a skip line instead of
-    running the freshness check — a systemd ``Persistent=true`` timer can
-    re-fire the oneshot service hours off-schedule (e.g. re-armed by an
-    unrelated infra reinstall), and ``max_age_hours`` staleness isn't a
-    meaningful signal at that point either way.
+    Run it on a timer shortly after the episode is due. It catches what the exit status of
+    ``generate`` cannot show, above all a run that never started.
     """
     _setup_logging()
-
-    from morning_signal import aws as _aws
-    from morning_signal.config import load_config
-    from morning_signal.episode import _default_date, _default_edition, hours_since_generate_slot
-    from morning_signal.watchdog import (
-        EpisodeMissing,
-        EpisodeStale,
-        FeedUndelivered,
-        check_episode_fresh,
-        check_feed_delivers,
-    )
-
-    _aws._AWS_SESSION = _aws._load_runner_session()
-    _aws._maybe_load_from_ssm()
-    config = load_config()
-
-    date = date or _default_date()
-    edition = edition or _default_edition()
-
-    # Guard against invocations far outside the "shortly after generate"
-    # window this check is designed for — e.g. deploy-on-merge reinstalling
-    # the watchdog timer (systemd re-arms + immediately fires the oneshot)
-    # hours after the real generate slot. Outside the window, staleness is
-    # not a meaningful signal either way, so skip rather than false-alarm.
-    elapsed = hours_since_generate_slot(edition)
-    if elapsed < 0 or elapsed > generate_window_hours:
-        log.info(
-            f"Watchdog SKIP: invoked outside expected check window "
-            f"({elapsed:+.1f}h from the {edition} generate slot; window is "
-            f"0-{generate_window_hours:.1f}h after)."
-        )
-        return
-
-    # A configured skip date means the episode is EXPECTED to be absent —
-    # exit 0 with an explicit line, or the watchdog would page on every
-    # planned skip (same list the generate guard reads).
-    from morning_signal.config import parse_skip_dates
-
-    if date in parse_skip_dates(config):
-        log.info(
-            f"Watchdog OK: {date} is in config skip_dates — episode absence is expected."
-        )
-        return
-
-    # A console-scheduled skip (schedule manifest, mode=skip) is the same
-    # expected absence. An unreadable manifest must fail toward CHECKING
-    # freshness, never toward silently treating the episode as skipped.
+    from morning_signal import aws, episode
     from morning_signal.schedule_override import load_schedule_override
+    from morning_signal.watchdog import EpisodeMissing, EpisodeStale, FeedUndelivered, check_episode_fresh, check_feed_delivers
 
-    sched_entry = load_schedule_override(config, date, edition)
-    if sched_entry and sched_entry["mode"] == "skip":
+    config = aws.load_config()
+    date = date or episode._default_date()
+    edition = edition.value if edition else episode._default_edition()
+
+    # A timer that is reinstalled fires at once, at any hour, when an old episode means nothing.
+    elapsed = episode.hours_since_generate_slot(edition)
+    if not 0 <= elapsed <= generate_window_hours:
         log.info(
-            f"Watchdog OK: {date} is a scheduled skip in the schedule "
-            f"manifest — episode absence is expected."
+            f"Watchdog SKIP: {elapsed:+.1f}h from the {edition} generate slot, outside the check "
+            f"window of 0-{generate_window_hours:.1f}h."
         )
         return
-
+    reason = episode.day_off(config, date, edition, load_schedule_override(config, date, edition))
+    if reason:
+        log.info(f"Watchdog OK: no {edition} episode is expected for {date}: {reason}.")
+        return
     try:
-        last_modified = check_episode_fresh(
-            config, date, edition, max_age_hours=max_age_hours
-        )
-        # The MP3 alone is not the deliverable: subscribers read feed.xml
-        # (alpha-engine-config-I12901).
+        last_modified = check_episode_fresh(config, date, edition, max_age_hours=max_age_hours)
         check_feed_delivers(config, date, edition)
     except (EpisodeMissing, EpisodeStale, FeedUndelivered) as exc:
         log.error(f"Watchdog: {edition.upper()} episode for {date} is MISSING/STALE — {exc}")
         raise typer.Exit(code=1)
-
     log.info(
         f"Watchdog OK: {edition} episode for {date} present and in the feed "
         f"(LastModified={last_modified.isoformat()})."
