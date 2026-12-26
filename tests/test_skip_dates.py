@@ -10,6 +10,8 @@ from morning_signal import aws as _aws
 from morning_signal import config as _config
 from morning_signal.config import parse_skip_dates
 
+pytestmark = pytest.mark.usefixtures("no_archive")
+
 REGION = "us-west-2"
 SKIP_DATE = "2026-07-09"
 

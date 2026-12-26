@@ -19,6 +19,7 @@ bakeoff/
 # subdirs) stay tracked. Note: cannot use `scripts/` with `!scripts/X`
 # exception — git won't recurse into a directory-excluded path.
 scripts/*.md
+scripts/*.md.new
 feed.xml
 artwork.jpg
 cron.log

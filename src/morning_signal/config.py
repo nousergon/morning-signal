@@ -10,10 +10,13 @@ so they see the post-rewrite value.
 from __future__ import annotations
 
 import logging
+import os
 import sys
 from pathlib import Path
+from typing import Any, List, Optional
 
 import yaml
+from pydantic import BaseModel, ConfigDict, Field
 
 log = logging.getLogger("morning-signal")
 
@@ -22,17 +25,111 @@ log = logging.getLogger("morning-signal")
 BASE_DIR = Path.cwd()
 PROMPT_FILE = BASE_DIR / "prompt.md"
 PROMPT_WEEKEND_FILE = BASE_DIR / "prompt_weekend.md"
-CONFIG_FILE = BASE_DIR / "config.yaml"
+#: The file given to ``preview``. It wins over every other source, for both editions.
+PREVIEW_PROMPT_FILE: Path | None = None
+#: Set to one YAML file that holds the settings and, under ``prompts:``, the ``weekday`` and
+#: ``weekend`` prompt. For a host whose deployer installs that file with each release.
+CONFIG_ENV_VAR = "MORNING_SIGNAL_CONFIG"
+CONFIG_FILE = Path(os.environ.get(CONFIG_ENV_VAR) or BASE_DIR / "config.yaml")
 EPISODES_DIR = BASE_DIR / "episodes"
 SCRIPTS_DIR = BASE_DIR / "scripts"
 FEED_FILE = BASE_DIR / "feed.xml"
+
+
+class _Block(BaseModel):
+    """Refuses a key it doesn't know: a misspelt one would switch its setting off in silence."""
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+
+class _Podcast(_Block):
+    title: str
+    description: str
+    author: str = ""
+    email: str = ""
+    language: str = ""
+    category: str = ""
+    subcategory: str = ""
+    explicit: bool = False
+    artwork: str = ""
+
+
+class _Tts(_Block):
+    engine: str = ""
+    polly_voice: str = ""
+    polly_engine: str = ""
+    google_voice: str = ""
+    google_language: str = ""
+    google_max_sentence_chars: int = 400
+    speed: float = 1.0
+
+
+class _Topic(_Block):
+    name: str
+    keywords: List[str]
+    min_matches: int = 1
+    editions: List[str] = []
+
+
+class _NewsContext(_Block):
+    enabled: bool
+    required: bool = True
+    s3_bucket: str
+    s3_key: str = ""
+
+
+class _Schedule(_Block):
+    enabled: bool
+    s3_bucket: str = ""
+    s3_key: str = ""
+
+
+class _Notifications(_Block):
+    """The Telegram token and chat are secrets: with a settings file they come only from the environment."""
+
+    enabled: bool
+    telegram_message_thread_id: Optional[int] = None
+
+
+class _Prompts(_Block):
+    weekday: str = Field(pattern=r"\S")
+    weekend: str = Field(pattern=r"\S")
+
+
+class _Settings(_Block):
+    """The file ``MORNING_SIGNAL_CONFIG`` names. Only checks it: each default stays where the setting is read."""
+
+    s3_bucket: str
+    s3_region: str = ""
+    s3_prefix: str = ""
+    base_url: str
+    podcast: _Podcast
+    tts: _Tts
+    llm: Any
+    fallback_llm: Any = None
+    max_tokens: int = 0
+    web_search_max_uses: int = 0
+    min_grounding_citations: int = 0
+    min_script_words: Any = None
+    required_search_topics: List[_Topic] = []
+    required_search_topics_fatal: bool = False
+    required_search_topics_recover: bool = True
+    feed_max_episodes: int = 0
+    skip_dates: list = []
+    news_context: Optional[_NewsContext] = None
+    schedule: Optional[_Schedule] = None
+    notifications: Optional[_Notifications] = None
+    prompts: _Prompts
 
 
 def load_config() -> dict:
     if not CONFIG_FILE.exists():
         log.error(f"Config not found: {CONFIG_FILE}")
         sys.exit(1)
-    return yaml.safe_load(CONFIG_FILE.read_text())
+    config = yaml.safe_load(CONFIG_FILE.read_text())
+    if os.environ.get(CONFIG_ENV_VAR):
+        _Settings.model_validate(config)
+    return config
 
 
 def parse_skip_dates(config: dict) -> frozenset[str]:
@@ -107,9 +204,13 @@ def load_prompt(weekend: bool = False) -> str:
     Weekday/trading-day editions use ``prompt.md``; weekend/holiday
     editions use ``prompt_weekend.md``. Both are fully user-customizable
     — self-hosting operators edit them directly (see the ``data/prompt-*``
-    starters for ready-made variants).
+    starters for ready-made variants). With ``MORNING_SIGNAL_CONFIG`` set,
+    both come from that file instead. ``preview`` wins over both.
     """
-    path = PROMPT_WEEKEND_FILE if weekend else PROMPT_FILE
+    if PREVIEW_PROMPT_FILE is None and os.environ.get(CONFIG_ENV_VAR):
+        edition = "weekend" if weekend else "weekday"
+        return load_config()["prompts"][edition].strip()
+    path = PREVIEW_PROMPT_FILE or (PROMPT_WEEKEND_FILE if weekend else PROMPT_FILE)
     if not path.exists():
         log.error(f"Prompt not found: {path}")
         sys.exit(1)

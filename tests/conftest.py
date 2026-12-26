@@ -140,3 +140,12 @@ def fresh_ge_module(monkeypatch, tmp_episodes_dir, tmp_scripts_dir):
     # Convenience: keep _AWS_SESSION readable from the episode module too.
     monkeypatch.setattr(_episode_mod, "_AWS_SESSION", None, raising=False)
     yield _episode_mod
+
+
+@pytest.fixture
+def no_archive(monkeypatch):
+    """For tests of main() without a bucket. tests/test_archive.py runs it with one."""
+    from morning_signal import archive
+
+    monkeypatch.setattr(archive, "restore", lambda config: None)
+    monkeypatch.setattr(archive, "keep", lambda config: None)

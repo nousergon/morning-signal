@@ -24,6 +24,8 @@ from morning_signal import claude as _claude
 from morning_signal import config as _config
 from morning_signal import schedule_override as so
 
+pytestmark = pytest.mark.usefixtures("no_archive")
+
 REGION = "us-west-2"
 BUCKET = "sched-bucket"
 

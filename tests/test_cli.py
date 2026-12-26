@@ -122,17 +122,23 @@ def test_preview_overrides_prompt_file_and_runs_script_only(runner, tmp_path, mo
     custom_prompt = tmp_path / "custom-prompt.md"
     custom_prompt.write_text("# Custom prompt for preview")
 
+    # The release's own prompts must not win over the file under test, on a weekend either.
+    settings = tmp_path / "settings.yaml"
+    settings.write_text("prompts: {weekday: live, weekend: live}\n")
+    monkeypatch.setenv("MORNING_SIGNAL_CONFIG", str(settings))
+    monkeypatch.setattr(_config, "CONFIG_FILE", settings)
+    monkeypatch.setattr(_config, "PREVIEW_PROMPT_FILE", None)
     seen_prompt = []
     seen_argv = []
 
     def fake_main():
-        seen_prompt.append(_config.PROMPT_FILE)
+        seen_prompt.extend([_config.load_prompt(), _config.load_prompt(weekend=True)])
         seen_argv.append(list(sys.argv))
 
     monkeypatch.setattr("morning_signal.episode.main", fake_main)
     result = runner.invoke(app, ["preview", str(custom_prompt)])
     assert result.exit_code == 0, result.stdout
-    assert seen_prompt[0] == custom_prompt
+    assert seen_prompt == ["# Custom prompt for preview"] * 2
     assert "--script-only" in seen_argv[0]
 
 

@@ -5,10 +5,83 @@ Produces an Apple Podcasts / iTunes-compatible RSS feed from episode metadata.
 """
 
 import json
+import re
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from email.utils import format_datetime
 from pathlib import Path
+
+from morning_signal import config as _config
+
+
+def _has_audio(metadata: Path) -> bool:
+    try:
+        return bool(json.loads(metadata.read_text()).get("audio_file"))
+    except (ValueError, OSError, AttributeError):
+        return True  # damaged: it keeps its place, so that its loss is seen
+
+
+def shown_episodes(config: dict, episodes_dir: Path) -> tuple[list[Path], str]:
+    """The metadata files the feed shows, newest first, and the oldest name its limit keeps.
+    A script without audio is no episode, so it takes no place."""
+    files = [f for f in sorted(episodes_dir.glob("*.json"), reverse=True) if _has_audio(f)]
+    limit = config.get("feed_max_episodes", 90)
+    kept = files[:limit]
+    return kept, kept[-1].stem if kept and len(files) > limit else ""
+
+
+_NUMBER = re.compile(r"\d+(:\d\d)*")
+
+
+def _texts(item: ET.Element) -> dict[str, str]:
+    """Every text and attribute of a feed item, whatever fields it has. Of a URL only the file name:
+    the rest is configuration."""
+    texts: dict[str, str] = {}
+    for element in item.iter():
+        for attribute, text in [("", element.text), *element.items()]:
+            field = f"{element.tag.rsplit('}', 1)[-1]} {attribute}".strip()
+            while field in texts:
+                field += "+"
+            text = (text or "").strip()
+            texts[field] = text.rsplit("/", 1)[-1] if re.fullmatch(r"https?://\S+", text) else text
+    return texts
+
+
+def _sizes(new: str, live: str) -> tuple[int, int]:
+    """Both as numbers (a time in seconds) if both are numbers, else their lengths."""
+    if _NUMBER.fullmatch(new) and _NUMBER.fullmatch(live):
+        new_size, live_size = (
+            sum(int(part) * 60**power for power, part in enumerate(reversed(text.split(":")))) for text in (new, live)
+        )
+        return new_size, live_size
+    return len(new), len(live)
+
+
+def feed_losses(config: dict, episodes_dir: Path, live: bytes, new: str, fresh: set[str]) -> list[str]:
+    """What readers of the ``live`` feed would lose with ``new``: each episode, and each field of one, that is
+    missing or smaller. A file that is lost or cut off only ever makes something missing or smaller.
+
+    No loss: an episode the feed's own limit drops, and a smaller field of an episode in ``fresh``, which
+    waits for its publication. A higher ``tts.speed``, or a version that writes a field shorter, does count: it changes every
+    episode, so somebody confirms it once.
+    """
+    def items(xml) -> dict[str, dict[str, str]]:
+        found = map(_texts, ET.fromstring(xml).iter("item"))
+        return {texts.get("guid", "an item without guid"): texts for texts in found}
+
+    after, losses = items(new), []
+    oldest = shown_episodes(config, episodes_dir)[1]
+    for name, texts in items(live).items():
+        if Path(name).stem < oldest:
+            continue
+        if name not in after:
+            losses.append(f"{name}: missing")
+            continue
+        for field, text in texts.items():
+            size, live_size = _sizes(after[name].get(field, ""), text)
+            if size < live_size and (name not in fresh or not size):
+                losses.append(f"{name}: {field} {size} of {live_size}")
+    return losses
 
 
 def generate_feed(
@@ -28,7 +101,6 @@ def generate_feed(
         RSS XML string
     """
     pc = config["podcast"]
-    max_eps = config.get("feed_max_episodes", 90)
     prefix = config.get("s3_prefix", "").strip("/")
     if prefix:
         prefix += "/"
@@ -83,25 +155,27 @@ def generate_feed(
 
     # ── Add episodes ────────────────────────────────────────────────────
 
-    meta_files = sorted(episodes_dir.glob("*.json"), reverse=True)[:max_eps]
-
-    for mf in meta_files:
+    for mf in shown_episodes(config, episodes_dir)[0]:
         try:
             meta = json.loads(mf.read_text())
-        except (json.JSONDecodeError, OSError):
+        except (ValueError, OSError):  # not JSON, or not even text
             continue
 
         if not meta.get("audio_file"):
             continue
 
         date_str = meta["date"]
+        # By name: the recorded paths are where the episode was made, and its
+        # directory may have moved, or be unreadable, since.
         audio_filename = Path(meta["audio_file"]).name
-        script_path = Path(meta.get("script_file", ""))
+        script_path = _config.SCRIPTS_DIR / Path(meta.get("script_file") or f"{mf.stem}.md").name
 
         # Read script for show notes if available
         description = f"Morning Signal briefing for {date_str}."
+        raw = ""
         if script_path.exists():
-            raw = script_path.read_text()
+            # A script cut off inside a character must not stop the feed before feed_losses can name it.
+            raw = script_path.read_text(errors="replace")
             # Truncate for description — first ~500 chars
             description = raw[:500].rsplit(" ", 1)[0] + "..." if len(raw) > 500 else raw
 
@@ -115,15 +189,15 @@ def generate_feed(
             )
 
         # File size (try local, fallback to 0)
-        audio_local = Path(meta["audio_file"])
+        audio_local = episodes_dir / audio_filename
         file_size = audio_local.stat().st_size if audio_local.exists() else 0
 
         # Duration estimate: ~150 words/min spoken, divided by the TTS speed
         # multiplier (ffmpeg atempo compresses the audio). Without this divisor
         # podcast apps show 1.5x the real playback length.
         duration_secs = 0
-        if script_path.exists():
-            word_count = len(script_path.read_text().split())
+        if raw:
+            word_count = len(raw.split())
             speed = float(config.get("tts", {}).get("speed", 1.0)) or 1.0
             duration_secs = int(word_count / 150 * 60 / speed)
 
