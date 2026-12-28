@@ -109,9 +109,10 @@ function cleanOpening(script: string, opener: string): string {
   if (!script) return script;
 
   const idx = script.slice(0, 800).indexOf(opener);
+  if (idx === 0) return script;
   if (idx > 0) return script.slice(idx).trimStart();
 
-  const paragraphs = script.split('\n\n');
+  const paragraphs = script.split(/\r?\n\r?\n/);
   while (paragraphs.length > 0) {
     const first = paragraphs[0]?.trim() ?? '';
     if (!first) {

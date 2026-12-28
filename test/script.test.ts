@@ -46,6 +46,32 @@ test('opening answers clean to the recorded scripts', async () => {
   }
 });
 
+test('an opener at the start keeps a first paragraph that looks like a preamble', async () => {
+  const day = {
+    day: '2028-03-07',
+    kind: 'weekday' as const,
+    opener: 'Welcome to Morning Signal.',
+  };
+  const text = `Welcome to Morning Signal. Regulators say they need more data before cutting rates.\n\n${FILLER}`;
+  const script = await writeScript(async () => text, 'system', day, 'news');
+  assert.equal(script, text);
+});
+
+test('CRLF paragraph breaks let a leading preamble be removed', async () => {
+  const day = {
+    day: '2028-03-07',
+    kind: 'weekday' as const,
+    opener: 'Welcome to Morning Signal.',
+  };
+  const script = await writeScript(
+    async () => `Let me compile the segment.\r\n\r\n${FILLER}`,
+    'system',
+    day,
+    'news',
+  );
+  assert.equal(script, `Welcome to Morning Signal. ${FILLER}`);
+});
+
 test('news formats sections and omits missing parts and empty sections', () => {
   const day = { day: '2028-03-07' };
   const digest = {
