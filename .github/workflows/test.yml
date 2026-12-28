@@ -26,11 +26,8 @@ jobs:
     # Python 3.9 build in actions/python-versions, so the 3.9 leg (the
     # package's declared floor, requires-python >=3.9) failed at setup-python.
     runs-on: ubuntu-24.04
-    # The badge-publish step below writes `coverage.json` on the orphan
-    # `badges` branch through the contents API. Nothing else in this workflow
-    # writes, and the token is scoped no wider than that.
     permissions:
-      contents: write
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -38,6 +35,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Python ${{ matrix.python-version }}
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
@@ -87,25 +86,35 @@ jobs:
       - name: Run pytest with coverage
         run: pytest
 
-      # repository-baseline-policy.md §5.1 — a badge whose value is written by
-      # a human is forbidden: it renders identically to a real one and becomes
-      # false the moment reality moves without anyone editing a file. This repo
-      # carried a hand-set `coverage-96%` badge while the suite measured
-      # 92.55%. The README badge now renders whatever this step last published,
-      # derived from the same `.coverage` file the pytest.ini floor gates on.
-      #
-      # Pushes to main only: a pull-request run measures a tree that is not yet
-      # what a reader of the README is looking at.
-      - name: Publish coverage badge
-        if: matrix.python-version == '3.11' && github.event_name == 'push' && github.ref == 'refs/heads/main'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: bash scripts/publish_coverage_badge.sh
-
       - name: Upload coverage to artifact
         if: matrix.python-version == '3.11'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: coverage-report
           path: .coverage
-          if-no-files-found: ignore
+          include-hidden-files: true
+          if-no-files-found: error
+
+  # The badge shows what the tests just measured on main. Only this job may write (to the `badges` branch), and it runs
+  # no code of a change that isn't merged.
+  badge:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.11"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: coverage-report
+      - name: Publish coverage badge
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: pip install --quiet coverage && bash scripts/publish_coverage_badge.sh
