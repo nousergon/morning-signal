@@ -32,7 +32,7 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run check
       - name: No secrets or deployment facts
-        uses: nousergon/nousergon-lib/.github/actions/gitleaks@0884e7f46bcac2711cc19d46408292a82faeb8f2
+        uses: nousergon/nousergon-lib/.github/actions/gitleaks@025333371d7599361da65e36d4bbf7e12b989432 # v0.124.524
         with:
           # The lines a pull request adds must hold nothing private (public repository).
           publication: true
