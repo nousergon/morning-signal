@@ -25,14 +25,14 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: package.json
           cache: npm
       - run: npm ci --ignore-scripts
       - run: npm run check
       - name: No secrets or deployment facts
-        uses: nousergon/nousergon-lib/.github/actions/gitleaks@0884e7f46bcac2711cc19d46408292a82faeb8f2
+        uses: nousergon/nousergon-lib/.github/actions/gitleaks@6f3279c32eb89b913e0401b655a74b5f0d2da6a2
         with:
           # The lines a pull request adds must hold nothing private (public repository).
           publication: true
