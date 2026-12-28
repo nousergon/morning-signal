@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-28
+
+### Fixed
+
+- **The program ended at its start for a user without a home folder**, such as a systemd unit with `DynamicUser=yes` and no `HOME`. It asked for the home folder on import. It now does without one and looks for `.env` only in the working directory.
+
 ## [0.4.0] - 2026-12-26
 
 ### Fixed

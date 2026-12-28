@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -63,11 +65,6 @@ def test_load_env_files_populates_from_xdg_config(monkeypatch, tmp_path):
 
     monkeypatch.setattr(Path, "home", lambda: home)
     monkeypatch.setattr(Path, "cwd", lambda: cwd)
-    # Re-evaluate the path constants since they snapshot at import time
-    monkeypatch.setattr(
-        cli, "_ENV_FILE_PATHS",
-        (cwd / ".env", home / ".config" / "morning-signal" / ".env"),
-    )
 
     cli._load_env_files()
     assert os.environ["ANTHROPIC_API_KEY"] == "sk-from-config"
@@ -86,8 +83,8 @@ def test_load_env_files_cwd_takes_precedence_over_xdg(monkeypatch, tmp_path):
     (cwd / ".env").write_text("ANTHROPIC_API_KEY=sk-from-cwd\n")
 
     monkeypatch.setattr(
-        cli, "_ENV_FILE_PATHS",
-        (cwd / ".env", home / ".config" / "morning-signal" / ".env"),
+        cli, "_env_file_paths",
+        lambda: (cwd / ".env", home / ".config" / "morning-signal" / ".env"),
     )
 
     cli._load_env_files()
@@ -104,8 +101,8 @@ def test_load_env_files_does_not_overwrite_existing_env(monkeypatch, tmp_path):
     (home / ".config" / "morning-signal" / ".env").write_text("ANTHROPIC_API_KEY=sk-from-config\n")
 
     monkeypatch.setattr(
-        cli, "_ENV_FILE_PATHS",
-        (tmp_path / "nonexistent.env", home / ".config" / "morning-signal" / ".env"),
+        cli, "_env_file_paths",
+        lambda: (tmp_path / "nonexistent.env", home / ".config" / "morning-signal" / ".env"),
     )
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-already-set")
 
@@ -123,8 +120,8 @@ def test_load_env_files_skipped_when_ssm_mode(monkeypatch, tmp_path):
     (home / ".config" / "morning-signal" / ".env").write_text("ANTHROPIC_API_KEY=sk-leak\n")
 
     monkeypatch.setattr(
-        cli, "_ENV_FILE_PATHS",
-        (tmp_path / "nonexistent.env", home / ".config" / "morning-signal" / ".env"),
+        cli, "_env_file_paths",
+        lambda: (tmp_path / "nonexistent.env", home / ".config" / "morning-signal" / ".env"),
     )
     monkeypatch.setenv("MORNING_SIGNAL_USE_SSM", "1")
 
@@ -136,9 +133,23 @@ def test_load_env_files_noop_when_files_missing(monkeypatch, tmp_path):
     from morning_signal import cli
 
     monkeypatch.setattr(
-        cli, "_ENV_FILE_PATHS",
-        (tmp_path / "no-cwd.env", tmp_path / "no-home.env"),
+        cli, "_env_file_paths",
+        lambda: (tmp_path / "no-cwd.env", tmp_path / "no-home.env"),
     )
 
     cli._load_env_files()  # must not raise
     assert "ANTHROPIC_API_KEY" not in os.environ
+
+
+def test_a_user_without_a_home_folder_can_start_the_program():
+    """2026-12-28: a service with a throwaway user ended at import, before it could fetch its secrets."""
+    start = (
+        "import pathlib, sys\n"
+        "def none(): raise RuntimeError('Could not determine home directory.')\n"
+        "pathlib.Path.home = none\n"
+        "sys.argv = ['morning-signal', 'version']\n"
+        "from morning_signal.cli import main\n"
+        "main()\n"
+    )
+    done = subprocess.run([sys.executable, "-c", start], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr

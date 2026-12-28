@@ -28,13 +28,16 @@ from morning_signal import __version__
 log = logging.getLogger("morning-signal")
 
 
-# Paths the CLI auto-loads env vars from, in order. Earlier entries take
-# precedence (the first hit for a given key wins). `~/.config/morning-signal/.env`
-# is where the init wizard persists the Anthropic key.
-_ENV_FILE_PATHS = (
-    Path.cwd() / ".env",
-    Path.home() / ".config" / "morning-signal" / ".env",
-)
+def _env_file_paths() -> tuple[Path, ...]:
+    """The files the CLI loads env vars from; the first hit for a key wins.
+
+    The init wizard persists the Anthropic key in the second one. A service account can have no home
+    folder, and then `Path.home()` raises.
+    """
+    try:
+        return (Path.cwd() / ".env", Path.home() / ".config" / "morning-signal" / ".env")
+    except RuntimeError:
+        return (Path.cwd() / ".env",)
 
 
 def _parse_env_file(path: Path) -> dict[str, str]:
@@ -66,7 +69,7 @@ def _load_env_files() -> None:
     """
     if os.environ.get("MORNING_SIGNAL_USE_SSM") == "1":
         return
-    for env_path in _ENV_FILE_PATHS:
+    for env_path in _env_file_paths():
         if not env_path.exists():
             continue
         try:
