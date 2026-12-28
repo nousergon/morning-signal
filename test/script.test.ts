@@ -72,6 +72,16 @@ test('CRLF paragraph breaks let a leading preamble be removed', async () => {
   assert.equal(script, `Welcome to Morning Signal. ${FILLER}`);
 });
 
+test('spaces or tabs on a blank line keep the first news paragraph separate from the preamble', async () => {
+  const day = episodeDay(new Date('2028-03-07T15:00:00Z'));
+  const body = `The Fed held rates steady.\n\n${FILLER}`;
+  for (const blank of ['  ', '\t']) {
+    const text = `Let me compile the segment.\n${blank}\n${body}`;
+    const script = await writeScript(async () => text, 'system', day, 'news');
+    assert.equal(script, `${day.opener} ${body}`);
+  }
+});
+
 test('news formats sections and omits missing parts and empty sections', () => {
   const day = { day: '2028-03-07' };
   const digest = {

@@ -82,8 +82,8 @@ Never commit: credentials or where they are kept; account ids, bucket or role na
 
 | File | What it owns |
 |---|---|
-| `src/day.ts` | The day in Seattle: its kind, file name and opener |
+| `src/day.ts` | The Seattle date, edition, file name and opener |
 | `src/main.ts` | The program: options, and the exit status |
 | `src/market-holidays.json` | Days on which New York doesn't trade |
 | `src/morning_signal/node.py` | Starts the program from the Python package, with its ffmpeg |
-| `src/script.ts` | The request to the model, the news as text, and the checked script |
+| `src/script.ts` | Formats the news, asks for the script, checks it and cleans the opening |

@@ -23,7 +23,7 @@ const SEATTLE_DATE = new Intl.DateTimeFormat('en-US', {
   day: '2-digit',
 });
 
-/** The episode's day in Seattle: its kind, file name and opener. */
+/** The Seattle date determines the edition. Market holidays count as weekends. */
 export function episodeDay(now: Date): EpisodeDay {
   const parts = SEATTLE_DATE.formatToParts(now);
   const part = (type: string) => parts.find((p) => p.type === type)?.value ?? '';

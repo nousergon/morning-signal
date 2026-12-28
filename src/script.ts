@@ -112,7 +112,7 @@ function cleanOpening(script: string, opener: string): string {
   if (idx === 0) return script;
   if (idx > 0) return script.slice(idx).trimStart();
 
-  const paragraphs = script.split(/\r?\n\r?\n/);
+  const paragraphs = script.split(/\r?\n[ \t]*\r?\n/);
   while (paragraphs.length > 0) {
     const first = paragraphs[0]?.trim() ?? '';
     if (!first) {
