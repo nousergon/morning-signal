@@ -1,6 +1,8 @@
 /** Reads the script aloud with Google's voice, at the speed the settings ask for. */
 import { spawn as nodeSpawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { rename, rm, writeFile } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
 
 const TTS_URL = 'https://texttospeech.googleapis.com/v1/text:synthesize';
 const MAX_ATTEMPTS = 5;
@@ -146,11 +148,11 @@ function splitOversizedSentence(sentence: string, maxChars = MAX_SENTENCE_CHARS)
   const out: string[] = [];
   for (const fragment of fragments) {
     const trimmed = fragment.replace(/[ ,;:—–-]+$/u, '');
-    if (!trimmed) continue;
-    const last = trimmed.at(-1);
-    out.push(last === '.' || last === '!' || last === '?' ? trimmed : `${trimmed}.`);
+    const piece = trimmed || fragment;
+    const last = piece.at(-1);
+    out.push(last === '.' || last === '!' || last === '?' ? piece : `${piece}.`);
   }
-  return out.length > 0 ? out : [sentence];
+  return out;
 }
 
 export function chunkScript(script: string): string[] {
@@ -258,6 +260,12 @@ function statusError(status: number): Error & { status: number } {
   return error;
 }
 
+function responseError(status: number, message: string): Error & { status: number } {
+  const error = new Error(`${message} (status ${status})`) as Error & { status: number };
+  error.status = status;
+  return error;
+}
+
 function isRetryableStatus(status: number): boolean {
   return status === 429 || (status >= 500 && status <= 599);
 }
@@ -266,18 +274,75 @@ function retryDelay(attempt: number): number {
   return 2000 * 2 ** attempt;
 }
 
-async function fetchWithTimeout(fetchImpl: FetchLike, url: string, init: RequestInit): Promise<FetchResponse> {
+const BASE64_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+
+function decodeAudio(value: string): Buffer | undefined {
+  const trimmed = value.trim();
+  if (!trimmed || !BASE64_PATTERN.test(trimmed)) return undefined;
+  const audio = Buffer.from(trimmed, 'base64');
+  return audio.length > 0 ? audio : undefined;
+}
+
+type AttemptResult =
+  | { ok: true; audio: Buffer }
+  | { ok: false; retry: true }
+  | { ok: false; retry: false; error: Error };
+
+async function attemptPart(body: string, token: string, fetchImpl: FetchLike): Promise<AttemptResult> {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(new Error('Google TTS request timed out'));
+    }, TRY_TIMEOUT_MS);
+  });
+
   try {
-    const timeout = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => {
-        controller.abort();
-        reject(new Error('Google TTS request timed out'));
-      }, TRY_TIMEOUT_MS);
-    });
-    const request = Promise.resolve().then(() => fetchImpl(url, { ...init, signal: controller.signal }));
-    return await Promise.race([request, timeout]);
+    let response: FetchResponse;
+    try {
+      response = await Promise.race([
+        Promise.resolve().then(() =>
+          fetchImpl(TTS_URL, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'Content-Type': 'application/json',
+            },
+            body,
+            signal: controller.signal,
+          }),
+        ),
+        timeout,
+      ]);
+    } catch {
+      return { ok: false, retry: true };
+    }
+
+    const status = typeof response.status === 'number' ? response.status : response.ok === false ? 500 : 200;
+    const ok = typeof response.ok === 'boolean' ? response.ok : status >= 200 && status < 300;
+    if (!ok) {
+      if (isRetryableStatus(status)) return { ok: false, retry: true };
+      return { ok: false, retry: false, error: statusError(status) };
+    }
+
+    let data: unknown;
+    try {
+      data = await Promise.race([Promise.resolve().then(() => response.json()), timeout]);
+    } catch (err) {
+      if (err instanceof SyntaxError) {
+        return { ok: false, retry: false, error: responseError(status, 'Google TTS returned malformed JSON') };
+      }
+      return { ok: false, retry: true };
+    }
+    if (!isRecord(data) || typeof data.audioContent !== 'string') {
+      return { ok: false, retry: false, error: responseError(status, 'Google TTS returned no audio') };
+    }
+    const audio = decodeAudio(data.audioContent);
+    if (!audio) {
+      return { ok: false, retry: false, error: responseError(status, 'Google TTS returned invalid audio') };
+    }
+    return { ok: true, audio };
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
@@ -297,42 +362,11 @@ async function synthesizePart(
   });
 
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-    let response: FetchResponse;
-    try {
-      response = await fetchWithTimeout(fetchImpl, TTS_URL, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-        body,
-      });
-    } catch {
-      if (attempt === MAX_ATTEMPTS - 1) throw new Error('Google TTS request failed');
-      await wait(retryDelay(attempt));
-      continue;
-    }
-
-    const status = typeof response.status === 'number' ? response.status : response.ok === false ? 500 : 200;
-    const ok = typeof response.ok === 'boolean' ? response.ok : status >= 200 && status < 300;
-    if (!ok) {
-      if (!isRetryableStatus(status) || attempt === MAX_ATTEMPTS - 1) throw statusError(status);
-      await wait(retryDelay(attempt));
-      continue;
-    }
-
-    let data: unknown;
-    try {
-      data = await response.json();
-    } catch {
-      if (attempt === MAX_ATTEMPTS - 1) throw new Error('Google TTS response was not readable');
-      await wait(retryDelay(attempt));
-      continue;
-    }
-    if (!isRecord(data) || typeof data.audioContent !== 'string') {
-      throw new Error('Google TTS returned no audio');
-    }
-    return Buffer.from(data.audioContent, 'base64');
+    const result = await attemptPart(body, token, fetchImpl);
+    if (result.ok) return result.audio;
+    if (!result.retry) throw result.error;
+    if (attempt === MAX_ATTEMPTS - 1) throw new Error('Google TTS request failed');
+    await wait(retryDelay(attempt));
   }
   throw new Error('Google TTS request failed');
 }
@@ -419,11 +453,9 @@ async function runFfmpeg(start: ProcessStart, program: string, args: string[]): 
 
   await new Promise<void>((resolve, reject) => {
     let settled = false;
-    let exitTimer: ReturnType<typeof setTimeout> | undefined;
     const finish = (code: number, failure?: unknown) => {
       if (settled) return;
       settled = true;
-      if (exitTimer !== undefined) clearTimeout(exitTimer);
       if (failure !== undefined) {
         reject(
           ffmpegFailure(
@@ -441,14 +473,6 @@ async function runFfmpeg(start: ProcessStart, program: string, args: string[]): 
       if (typeof code === 'number') finish(code);
       else finish(1, new Error(`ffmpeg ended by ${String(signal ?? 'signal')}`));
     };
-    const onExit = (code?: unknown, signal?: unknown) => {
-      if (typeof code === 'number' && code === 0) {
-        finish(code);
-        return;
-      }
-      if (exitTimer !== undefined) clearTimeout(exitTimer);
-      exitTimer = setTimeout(() => onClose(code, signal), 10);
-    };
     const onError = (err: unknown) => {
       finish(extractCode(err) ?? 1, err);
     };
@@ -456,15 +480,15 @@ async function runFfmpeg(start: ProcessStart, program: string, args: string[]): 
     if (typeof emitter.once === 'function') {
       emitter.once('error', onError);
       emitter.once('close', onClose);
-      emitter.once('exit', onExit);
     } else {
       emitter.on?.('error', onError);
       emitter.on?.('close', onClose);
-      emitter.on?.('exit', onExit);
     }
-    const existing = extractCode(child);
-    if (existing !== undefined) finish(existing);
   });
+}
+
+function tempPath(file: string, label: string): string {
+  return join(dirname(file), `.${basename(file)}.${randomUUID()}.${label}`);
 }
 
 export async function speak(script: string, file: string, options: SpeakOptions = {}): Promise<void> {
@@ -484,9 +508,9 @@ export async function speak(script: string, file: string, options: SpeakOptions 
   const audio = Buffer.concat(audioParts);
 
   if (speed === 1) {
-    const temp = `${file}.tmp`;
+    const temp = tempPath(file, 'tmp');
     try {
-      await writeFile(temp, audio);
+      await writeFile(temp, audio, { flag: 'wx' });
       await rename(temp, file);
     } finally {
       await rm(temp, { force: true });
@@ -494,10 +518,10 @@ export async function speak(script: string, file: string, options: SpeakOptions 
     return;
   }
 
-  const input = `${file}.in.tmp.mp3`;
-  const output = `${file}.out.tmp.mp3`;
+  const input = tempPath(file, 'in.mp3');
+  const output = tempPath(file, 'out.mp3');
   try {
-    await writeFile(input, audio);
+    await writeFile(input, audio, { flag: 'wx' });
     await runFfmpeg(start, program, ['-y', '-i', input, '-filter:a', `atempo=${speed}`, '-vn', output]);
     await rename(output, file);
   } finally {

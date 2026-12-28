@@ -16,8 +16,10 @@ test('parts stay within byte and sentence limits and keep every word in order', 
   const dir = await mkdtemp(join(tmpdir(), 'morning-signal-voice-'));
   try {
     const word60 = 'w'.repeat(60);
-    const filler = 'Curly “quoted” clauses — with dashes; and colons: stay in order. ';
-    const sentence900 = `“${word60} ${filler.repeat(20)}`.slice(0, 898) + '.”';
+    const clause = 'Curly “quoted” clauses — with dashes; and colons: stay in order, ';
+    const sentence900 = `“${word60} ${clause.repeat(20)}`.slice(0, 898) + '.”';
+    assert.equal(Array.from(sentence900).length, 900);
+    assert.equal((sentence900.match(/[.!?]/g) ?? []).length, 1);
     let script = `${sentence900} `;
     while (script.length < 12_000) script += `Another “sentence” — with a dash, and a comma; it stays. `;
 
