@@ -97,7 +97,7 @@ function splitOversizedSentence(sentence: string, maxChars = MAX_SENTENCE_CHARS)
   if (charLength(sentence) <= maxChars) return [sentence];
 
   const budget = Math.max(1, maxChars - 1);
-  const parts = sentence.split(/(?<=[,;:])\s+|\s+[—–-]\s+/);
+  const parts = sentence.replace(/[.!?]+$/, '').split(/(?<=[,;:])\s+|[—–]|\s+-\s+/);
   const fragments: string[] = [];
   let current = '';
 
@@ -149,8 +149,7 @@ function splitOversizedSentence(sentence: string, maxChars = MAX_SENTENCE_CHARS)
   for (const fragment of fragments) {
     const trimmed = fragment.replace(/[ ,;:—–-]+$/u, '');
     const piece = trimmed || fragment;
-    const last = piece.at(-1);
-    out.push(last === '.' || last === '!' || last === '?' ? piece : `${piece}.`);
+    out.push(piece.endsWith('.') ? piece : `${piece}.`);
   }
   return out;
 }
@@ -274,11 +273,11 @@ function retryDelay(attempt: number): number {
   return 2000 * 2 ** attempt;
 }
 
-const BASE64_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+const BASE64_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;
 
 function decodeAudio(value: string): Buffer | undefined {
   const trimmed = value.trim();
-  if (!trimmed || !BASE64_PATTERN.test(trimmed)) return undefined;
+  if (trimmed.length % 4 !== 0 || !BASE64_PATTERN.test(trimmed)) return undefined;
   const audio = Buffer.from(trimmed, 'base64');
   return audio.length > 0 ? audio : undefined;
 }
@@ -305,6 +304,7 @@ async function attemptPart(body: string, token: string, fetchImpl: FetchLike): P
         Promise.resolve().then(() =>
           fetchImpl(TTS_URL, {
             method: 'POST',
+            redirect: 'manual',
             headers: {
               Authorization: `Bearer ${token}`,
               'Content-Type': 'application/json',
@@ -492,6 +492,9 @@ function tempPath(file: string, label: string): string {
 }
 
 export async function speak(script: string, file: string, options: SpeakOptions = {}): Promise<void> {
+  const parts = chunkScript(script);
+  if (parts.length === 0) throw new Error('Cannot speak an empty script');
+
   const token = await resolveToken(options);
   const fetchImpl = resolveFetch(options);
   const wait = resolveWait(options);
@@ -500,7 +503,6 @@ export async function speak(script: string, file: string, options: SpeakOptions 
   const start = resolveStart(options);
   const program = resolveProgram(options);
 
-  const parts = chunkScript(script);
   const audioParts: Buffer[] = [];
   for (const part of parts) {
     audioParts.push(await synthesizePart(part, voice, token, fetchImpl, wait));

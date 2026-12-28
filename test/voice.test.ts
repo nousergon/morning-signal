@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { speak } from '../src/voice.ts';
+import { chunkScript, speak } from '../src/voice.ts';
 
 function fakeAudio(text = 'audio'): Response {
   return new Response(JSON.stringify({ audioContent: Buffer.from(text).toString('base64') }), { status: 200 });
@@ -47,6 +47,58 @@ test('parts stay within byte and sentence limits and keep every word in order', 
     }
     const words = (text: string) => text.match(/[\p{L}\p{N}]+/gu) ?? [];
     assert.deepEqual(words(parts.join(' ')), words(script));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('long sentences split at unspaced dashes and every fragment ends in a period', () => {
+  const first = 'first '.repeat(38).trim();
+  const second = 'next '.repeat(44).trim();
+  for (const ending of ['!', '?']) {
+    const script = `${first}—${second}${ending} Short${ending}`;
+    assert.deepEqual(chunkScript(script), [`${first}. ${second}. Short${ending}`]);
+  }
+});
+
+test('large base64 responses decode without overflowing the stack', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'morning-signal-voice-'));
+  try {
+    const file = join(dir, 'episode.mp3');
+    const audio = 'a'.repeat(3_750_000);
+    await speak('Hello.', file, { token: () => 'token', fetch: async () => fakeAudio(audio) });
+    assert.equal(await readFile(file, 'utf8'), audio);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('a redirect fails with its original status without forwarding the script', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'morning-signal-voice-'));
+  try {
+    const redirects: RequestInit['redirect'][] = [];
+    const fetch = async (_url: string, init: RequestInit) => {
+      redirects.push(init.redirect);
+      return Response.redirect('https://example.org/', 307);
+    };
+    await assert.rejects(speak('Hello.', join(dir, 'episode.mp3'), { token: () => 'token', fetch }), /307/);
+    assert.deepEqual(redirects, ['manual']);
+    assert.deepEqual(await readdir(dir), []);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('an empty script leaves an existing episode untouched', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'morning-signal-voice-'));
+  try {
+    const file = join(dir, 'episode.mp3');
+    await writeFile(file, 'previous episode');
+    for (const script of ['', '  \n\t']) {
+      await assert.rejects(speak(script, file, { token: () => 'token', fetch: async () => fakeAudio() }), /empty/i);
+    }
+    assert.equal(await readFile(file, 'utf8'), 'previous episode');
+    assert.deepEqual(await readdir(dir), ['episode.mp3']);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
