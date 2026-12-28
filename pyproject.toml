@@ -145,6 +145,7 @@ google = [
 
 [project.scripts]
 morning-signal = "morning_signal.cli:main"
+morning-signal-next = "morning_signal.node:main"
 
 [project.urls]
 Homepage = "https://github.com/nousergon/morning-signal"
@@ -153,6 +154,10 @@ Issues = "https://github.com/nousergon/morning-signal/issues"
 
 [tool.hatch.version]
 path = "src/morning_signal/__init__.py"
+
+[tool.hatch.build]
+# Built by `npm run build` just before, and not in git.
+artifacts = ["src/morning_signal/app.mjs"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/morning_signal"]

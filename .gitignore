@@ -59,3 +59,7 @@ private/
 # CONTRIBUTING.md. Public repos keep these out of git by default.
 /AGENTS.md
 /CLAUDE.md
+
+# The TypeScript version
+node_modules/
+src/morning_signal/app.mjs
