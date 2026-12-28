@@ -27,8 +27,20 @@ jobs:
           python -m pip install --upgrade pip
           pip install build twine
 
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version-file: package.json
+
+      - name: Build the TypeScript version into the package
+        run: npm ci --ignore-scripts && npm run build
+
       - name: Build sdist + wheel
         run: python -m build
+
+      - name: The wheel holds and starts the TypeScript version
+        run: |
+          python -m venv "$RUNNER_TEMP/v" && "$RUNNER_TEMP/v/bin/pip" install -q dist/*.whl
+          "$RUNNER_TEMP/v/bin/morning-signal-next" --version
 
       - name: Verify artifacts with twine check
         run: twine check dist/*

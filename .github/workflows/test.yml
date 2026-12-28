@@ -5,6 +5,8 @@ on:
     branches: [main, "feat/**"]
   pull_request:
     branches: [main]
+  # The merge queue waits for these tests too.
+  merge_group:
   # Every trigger above is caused by a CHANGE IN THIS REPO, so none of them can
   # detect a break caused by something outside it. That is not hypothetical:
   # krepis added a required `callsite_id` argument, this repo floated it on an

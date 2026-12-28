@@ -1,0 +1,22 @@
+[
+ {
+  "text": "Great, I now have enough information.\n\nWelcome to Morning Signal. Boats are up.",
+  "opener": "Welcome to Morning Signal.",
+  "script": "Welcome to Morning Signal. Boats are up."
+ },
+ {
+  "text": "Welcome to Morning Signal.\n\nBoats are up.",
+  "opener": "Welcome to Morning Signal.",
+  "script": "Welcome to Morning Signal.\n\nBoats are up."
+ },
+ {
+  "text": "Let me compile the segment.\n\nBoats are up today.\n\nMore.",
+  "opener": "Welcome to Morning Signal.",
+  "script": "Welcome to Morning Signal. Boats are up today.\n\nMore."
+ },
+ {
+  "text": "Boats are up today.",
+  "opener": "Welcome to Morning Signal, weekend edition.",
+  "script": "Welcome to Morning Signal, weekend edition. Boats are up today."
+ }
+]

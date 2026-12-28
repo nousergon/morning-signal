@@ -1,0 +1,78 @@
+<?xml version='1.0' encoding='utf-8'?>
+<rss xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" version="2.0">
+  <channel>
+    <title>Harbour &lt;News&gt; &amp; More</title>
+    <description>Boats — every morning.</description>
+    <language>en-us</language>
+    <link>https://podcast.example.com</link>
+    <generator>Morning Signal</generator>
+    <lastBuildDate>Sun, 05 Mar 2028 14:00:00 +0000</lastBuildDate>
+    <itunes:author>Keeper</itunes:author>
+    <itunes:summary>Boats — every morning.</itunes:summary>
+    <itunes:explicit>no</itunes:explicit>
+    <itunes:category text="Business">
+      <itunes:category text="Investing" />
+    </itunes:category>
+    <itunes:image href="https://podcast.example.com/artwork.jpg" />
+    <image>
+      <url>https://podcast.example.com/artwork.jpg</url>
+      <title>Harbour &lt;News&gt; &amp; More</title>
+      <link>https://podcast.example.com</link>
+    </image>
+    <item>
+      <title>Morning Signal — 2028-03-05 AM</title>
+      <description>Morning Signal briefing for 2028-03-05.</description>
+      <pubDate>Sun, 05 Mar 2028 05:00:00 +0000</pubDate>
+      <guid>https://podcast.example.com/episodes/2028-03-05-am.mp3</guid>
+      <enclosure url="https://podcast.example.com/episodes/2028-03-05-am.mp3" length="5000" type="audio/mpeg" />
+      <itunes:summary>Morning Signal briefing for 2028-03-05.</itunes:summary>
+      <itunes:explicit>no</itunes:explicit>
+      <itunes:episodeType>full</itunes:episodeType>
+    </item>
+    <item>
+      <title>Morning Signal — Lighthouses</title>
+      <description>Welcome to Morning Signal.
+
+And again night again and the and while of small keepers again. Rose counted night of keepers boats keepers of rose rose lighthouses the lighthouses boats lighthouses and while lighthouses letters letters. The the small wrote lighthouses counted again again the. Again quiet wrote after night a letters counted lighthouses index while boats wrote. Wrote lighthouses letters lighthouses wrote wrote the boats rose the lighthouses rose lighthouses and small letters index...</description>
+      <pubDate>Sat, 04 Mar 2028 13:05:59 +0000</pubDate>
+      <guid>https://podcast.example.com/episodes/2028-03-04-am.mp3</guid>
+      <enclosure url="https://podcast.example.com/episodes/2028-03-04-am.mp3" length="4000" type="audio/mpeg" />
+      <itunes:summary>Welcome to Morning Signal.
+
+And again night again and the and while of small keepers again. Rose counted night of keepers boats keepers of rose rose lighthouses the lighthouses boats lighthouses and while lighthouses letters letters. The the small wrote lighthouses counted again again the. Again quiet wrote after night a letters counted lighthouses index while boats wrote. Wrote lighthouses letters lighthouses wrote wrote the boats rose the lighthouses rose lighthouses and small letters index...</itunes:summary>
+      <itunes:explicit>no</itunes:explicit>
+      <itunes:episodeType>full</itunes:episodeType>
+      <itunes:duration>00:08:15</itunes:duration>
+    </item>
+    <item>
+      <title>Morning Signal — 2028-03-02 PM</title>
+      <description>Short &amp; &lt;sweet&gt;. It’s “fine”.
+
+Next paragraph.</description>
+      <pubDate>Fri, 03 Mar 2028 01:05:00 +0000</pubDate>
+      <guid>https://podcast.example.com/episodes/2028-03-02-pm.mp3</guid>
+      <enclosure url="https://podcast.example.com/episodes/2028-03-02-pm.mp3" length="3000" type="audio/mpeg" />
+      <itunes:summary>Short &amp; &lt;sweet&gt;. It’s “fine”.
+
+Next paragraph.</itunes:summary>
+      <itunes:explicit>no</itunes:explicit>
+      <itunes:episodeType>full</itunes:episodeType>
+      <itunes:duration>00:00:01</itunes:duration>
+    </item>
+    <item>
+      <title>Morning Signal — 2028-03-02 AM</title>
+      <description>Welcome to Morning Signal.
+
+And again night again and the and while of small keepers again. Rose counted night of keepers boats keepers of rose rose lighthouses the lighthouses boats lighthouses and while lighthouses letters letters. The the small wrote lighthouses counted again again the. Again quiet wrote after night a letters counted lighthouses index while boats wrote. Wrote lighthouses letters lighthouses wrote wrote the boats rose the lighthouses rose lighthouses and small letters index...</description>
+      <pubDate>Thu, 02 Mar 2028 13:05:00 +0000</pubDate>
+      <guid>https://podcast.example.com/episodes/2028-03-02-am.mp3</guid>
+      <enclosure url="https://podcast.example.com/episodes/2028-03-02-am.mp3" length="2000" type="audio/mpeg" />
+      <itunes:summary>Welcome to Morning Signal.
+
+And again night again and the and while of small keepers again. Rose counted night of keepers boats keepers of rose rose lighthouses the lighthouses boats lighthouses and while lighthouses letters letters. The the small wrote lighthouses counted again again the. Again quiet wrote after night a letters counted lighthouses index while boats wrote. Wrote lighthouses letters lighthouses wrote wrote the boats rose the lighthouses rose lighthouses and small letters index...</itunes:summary>
+      <itunes:explicit>no</itunes:explicit>
+      <itunes:episodeType>full</itunes:episodeType>
+      <itunes:duration>00:08:15</itunes:duration>
+    </item>
+  </channel>
+</rss>

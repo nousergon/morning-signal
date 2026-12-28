@@ -62,3 +62,26 @@ code or otherwise have the right to submit it under the project's MIT
 license. No separate CLA. Inbound = outbound: contributions are licensed
 under the same MIT license that covers the project (see `LICENSE`); do not
 submit code you cannot license under MIT.
+
+## The TypeScript version
+
+Morning Signal moves from Python to TypeScript. The Python version in `src/morning_signal/` makes the show until the new one has matched it for five mornings, and then goes. **New work is TypeScript only: `src/*.ts`, with tests in `test/`.** Don't change the Python files.
+
+### This repository is public
+
+Never commit: credentials or where they are kept; account ids, bucket or role names, hostnames; text from a private repository; prices; personal data. The program reads them from its settings. Test data is invented, with dates from 2028.
+
+### Working here
+
+- Use a branch and a pull request. Run `npm run check` before pushing.
+- One file per step, and each step gets what it needs from its caller: the clock, the network and the settings are arguments, so a test needs no server.
+- Use a dependency only when Node's own library can't do the job. All that are needed are in `package.json`.
+- Keep a test only if it is the one that would catch a failure, and name it for that failure.
+- Log a key step once, as one JSON line. Never log a secret, the text of an outside service's error, or an argument.
+- `test/answers/` holds what the Python version gave for invented input. The new one must give the same.
+
+| File | What it owns |
+|---|---|
+| `src/main.ts` | The program: options, and the exit status |
+| `src/market-holidays.json` | Days on which New York doesn't trade |
+| `src/morning_signal/node.py` | Starts the program from the Python package, with its ffmpeg |
