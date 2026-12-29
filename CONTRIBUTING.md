@@ -83,6 +83,8 @@ Never commit: credentials or where they are kept; account ids, bucket or role na
 | File | What it owns |
 |---|---|
 | `src/main.ts` | The program: options, and the exit status |
-| `src/voice.ts` | Splits the script for Google Text-to-Speech, changes speed with ffmpeg when speed differs from 1, and publishes the MP3 atomically |
+| `src/day.ts` | The Seattle episode date, edition, filename, and opener |
 | `src/market-holidays.json` | Days on which New York doesn't trade |
+| `src/script.ts` | Formats the news digest and model request, then checks and cleans the answer |
+| `test/script.test.ts` | Tests the episode day and script step, including the opening fixtures |
 | `src/morning_signal/node.py` | Starts the program from the Python package, with its ffmpeg |
