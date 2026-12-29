@@ -83,5 +83,6 @@ Never commit: credentials or where they are kept; account ids, bucket or role na
 | File | What it owns |
 |---|---|
 | `src/main.ts` | The program: options, and the exit status |
+| `src/voice.ts` | Turns a script into an MP3 with Google Text-to-Speech and, for non-default speed, ffmpeg |
 | `src/market-holidays.json` | Days on which New York doesn't trade |
 | `src/morning_signal/node.py` | Starts the program from the Python package, with its ffmpeg |
