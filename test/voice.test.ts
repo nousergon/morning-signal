@@ -70,6 +70,19 @@ test('oversized scripts preserve word order and send UTF-8 parts and sentences w
   assert.equal(await readFile(file, 'utf8'), requests.map((_, i) => i + 1).join(''));
 });
 
+test('a clause break preserves minus signs and hyphenated words in long sentences', async (t) => {
+  const { file } = await destination(t);
+  const forecast = 'The overnight forecast calls for snow across the region '.repeat(5).trim();
+  const detail = 'temperature -5 degrees with wind-driven snow '.repeat(4).trim();
+  await speak(`${forecast} - ${detail}?`, file, {
+    ...options,
+    fetch: async (_url, init) => {
+      assert.equal(JSON.parse(String(init?.body)).input.text, `${forecast}. ${detail}.`);
+      return audio();
+    },
+  });
+});
+
 test('punctuation-only run-ons cannot bypass either Google limit', async (t) => {
   const { file } = await destination(t);
   await speak('—'.repeat(1_600), file, {
@@ -228,8 +241,8 @@ test('ffmpeg failure waits for late stderr and removes both partial files', asyn
   });
   const failed = assert.rejects(running, (error: Error) => {
     assert.match(error.message, /exit 1/);
-    assert.match(error.message, /Invalid data found when processing input\nConversion failed!$/);
-    assert.doesNotMatch(error.message, /private path/);
+    assert.match(error.message, /Invalid data found when processing input\nout of memory\nAborted$/);
+    assert.ok(!error.message.includes(dir));
     return true;
   });
   await Promise.race([ready.promise, running]);
@@ -238,7 +251,8 @@ test('ffmpeg failure waits for late stderr and removes both partial files', asyn
   child.emit('exit', 1);
   t.mock.timers.tick(11);
   await new Promise<void>((resolve) => setImmediate(resolve));
-  child.stderr.end('private path\nInvalid data found when processing input\nConversion failed!\n');
+  child.stderr.write(`${input}: Invalid data found when processing input\n`);
+  child.stderr.end('out of memory\nAborted\n');
   child.emit('close', 1);
   await failed;
   assert.deepEqual(await readdir(dir), []);

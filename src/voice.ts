@@ -48,11 +48,12 @@ function* sentences(script: string): Generator<string> {
         const char = content[i];
         if (char === undefined) break;
         if (/\s/u.test(char)) word = i;
-        // A hyphen within a word and an unspaced numeric range are not clauses.
+        // Keep minus signs, hyphenated words and numeric ranges intact.
         const prev = content[i - 1] ?? '';
         const next = content[i + 1] ?? '';
         const betweenDigits = /\p{Nd}/u.test(prev) && /\p{Nd}/u.test(next);
-        if ((/[,;:–—]/u.test(char) && !betweenDigits) || (char === '-' && /\s/u.test(prev + next))) {
+        const spacedHyphen = char === '-' && /\s/u.test(prev) && /\s/u.test(next);
+        if ((/[,;:–—]/u.test(char) && !betweenDigits) || spacedHyphen) {
           clause = i;
         }
       }
@@ -142,16 +143,9 @@ async function synthesize(text: string, headers: Headers, options: VoiceOptions)
   }
 }
 
-// ffmpeg can echo paths, tags, or other input in stderr. Only expose fixed diagnostics.
-const SAFE_FFMPEG_LINES = new Set([
-  'Conversion failed!',
-  'Invalid data found when processing input',
-  'Error initializing filters!',
-  'Error opening output files: Invalid argument',
-]);
-
+// Keep the input metadata out of stderr while retaining ffmpeg's diagnostics.
 const startFfmpeg: NonNullable<VoiceOptions['startFfmpeg']> = (program, args) =>
-  spawn(program, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+  spawn(program, ['-loglevel', 'error', ...args], { stdio: ['ignore', 'ignore', 'pipe'] });
 
 async function changeSpeed(input: string, output: string, options: VoiceOptions): Promise<void> {
   const start = options.startFfmpeg ?? startFfmpeg;
@@ -178,11 +172,12 @@ async function changeSpeed(input: string, output: string, options: VoiceOptions)
   if (startFailed) throw new VoiceError('voice.ts:changeSpeed: ffmpeg could not start (Error)');
   if (code !== 0) {
     const tail = stderr
+      .replaceAll(input, '[input]')
+      .replaceAll(output, '[output]')
       .trimEnd()
       .split(/\r?\n/u)
       .filter(Boolean)
       .slice(-5)
-      .map((line) => (SAFE_FFMPEG_LINES.has(line) ? line : '[stderr redacted]'))
       .join('\n');
     throw new VoiceError(`voice.ts:changeSpeed: ffmpeg failed (exit ${code})${tail ? `\n${tail}` : ''}`);
   }
