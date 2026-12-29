@@ -69,6 +69,17 @@ test('breaks at an unspaced dash before words and preserves numeric ranges', asy
   assert.equal(await readFile(file, 'utf8'), `${clause}. ${clause}.`);
 });
 
+test('breaks at a spaced hyphen but keeps the minus sign on a negative number', async (t) => {
+  const { file } = await episode(t);
+  const first = 'The outlook was cold';
+  const second = `the temperature held at -5 degrees on snow- and ice-covered roads with ${'light snow and '.repeat(21)}some wind`;
+  await speak(`${first} - ${second}!`, file, {
+    ...options,
+    fetch: async (_, init) => audio(JSON.parse(String(init?.body)).input.text),
+  });
+  assert.equal(await readFile(file, 'utf8'), `${first}. ${second}.`);
+});
+
 test('never sends an oversized punctuation run or unbroken word', async (t) => {
   const { file } = await episode(t);
   await speak(`${'—'.repeat(1600)}. ${'z'.repeat(900)}`, file, {

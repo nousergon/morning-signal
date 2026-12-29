@@ -39,7 +39,7 @@ function* sentences(script: string) {
           const before = chars[i - 1] ?? '';
           const after = chars[i + 1] ?? '';
           if (/\d/.test(before) && /\d/.test(after)) continue;
-          if (/[,;:—–]/.test(char) || (char === '-' && /\s/.test(before + after))) clause = i;
+          if (/[,;:—–]/.test(char) || (char === '-' && /\s/.test(before) && /\s/.test(after))) clause = i;
         }
       }
       const end = clause ?? word ?? limit;
