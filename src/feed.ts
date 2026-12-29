@@ -217,10 +217,10 @@ export function feed(settings: Settings, episodes: EpisodeEntry[], now: Date | s
     let pubDate = generated ? parseIso(generated) : null;
     if (!pubDate) {
       pubDate = parseIso(`${dateStr}T05:00:00Z`);
-      if (!pubDate) throw new Error(`invalid date: ${dateStr}`);
+      if (!pubDate) throw new Error('invalid episode date');
     }
 
-    const duration = raw ? Math.trunc(((raw.trim() ? raw.trim().split(/\s+/).length : 0) / 150) * 60 / speed) : 0;
+    const duration = raw ? Math.trunc((((raw.trim() ? raw.trim().split(/\s+/).length : 0) / 150) * 60) / speed) : 0;
 
     const edition = meta.edition ? String(meta.edition) : '';
     const titleDate = edition ? `${dateStr} ${edition.toUpperCase()}` : dateStr;
@@ -253,12 +253,17 @@ export function feed(settings: Settings, episodes: EpisodeEntry[], now: Date | s
   return `${lines.join('\n')}\n`;
 }
 
-function asText(value: string | Uint8Array): string {
-  return typeof value === 'string' ? value : new TextDecoder().decode(value);
+function asText(value: string | Uint8Array, which: string): string {
+  if (typeof value === 'string') return value;
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(value);
+  } catch {
+    throw new Error(`${which} feed is not readable`);
+  }
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function textOf(value: unknown): string {
@@ -283,46 +288,39 @@ function guidsIn(xml: string, which: string): string[] {
     throw new Error(`${which} feed is not readable`);
   }
   const rawItems = parsed.rss.channel.item;
-  const items = Array.isArray(rawItems) ? rawItems : rawItems === undefined ? [] : [rawItems];
+  const items = rawItems === undefined ? [] : Array.isArray(rawItems) ? rawItems : [rawItems];
   const guids: string[] = [];
+  const seen = new Set<string>();
   for (const item of items) {
-    if (!isObject(item)) continue;
+    if (!isObject(item) || Array.isArray(item.guid)) throw new Error(`${which} feed item has no guid`);
     const guid = textOf(item.guid);
-    if (guid) guids.push(guid);
+    if (!guid) throw new Error(`${which} feed item has no guid`);
+    if (seen.has(guid)) throw new Error(`${which} feed has a repeated guid`);
+    seen.add(guid);
+    guids.push(guid);
   }
   return guids;
 }
 
-function guidStem(guid: string): string {
-  const name = basename(guid);
-  const dot = name.lastIndexOf('.');
-  return dot > 0 ? name.slice(0, dot) : name;
-}
-
 export function lost(live: string | Uint8Array, made: string | Uint8Array, limit: number | string): string[] {
-  const liveGuids = guidsIn(asText(live), 'live');
-  const madeGuids = guidsIn(asText(made), 'new');
+  const liveGuids = guidsIn(asText(live, 'live'), 'live');
+  const madeGuids = guidsIn(asText(made, 'new'), 'new');
   const kept = new Set(madeGuids);
-  const missing = [...new Set(liveGuids)].filter((guid) => !kept.has(guid));
+  const missing = liveGuids.filter((guid) => !kept.has(guid));
   if (missing.length === 0) return [];
 
   let max: number | null = null;
-  let oldest = '';
   if (typeof limit === 'number') {
     max = limit;
   } else if (/^\d+$/.test(limit)) {
     max = Number(limit);
-  } else {
-    oldest = limit;
   }
+  if (max === null || !Number.isFinite(max) || max <= 0) return missing;
+  if (madeGuids.length < max) return missing;
 
-  if (max === null) {
-    if (!oldest) return missing;
-    return missing.filter((guid) => guidStem(guid) >= oldest);
-  }
-  if (!Number.isFinite(max) || max <= 0) return missing;
-  if (kept.size < max) return missing;
-  const oldestMade = [...kept].map(guidStem).sort()[0];
+  const oldestMade = madeGuids[madeGuids.length - 1];
   if (oldestMade === undefined) return missing;
-  return missing.filter((guid) => guidStem(guid) >= oldestMade);
+  const anchor = liveGuids.indexOf(oldestMade);
+  const cutoff = anchor === -1 ? max - 1 : anchor;
+  return missing.filter((guid) => liveGuids.indexOf(guid) <= cutoff);
 }
