@@ -83,6 +83,6 @@ Never commit: credentials or where they are kept; account ids, bucket or role na
 | File | What it owns |
 |---|---|
 | `src/main.ts` | The program: options, and the exit status |
-| `src/feed.ts` | The podcast feed, and the episodes a new feed would take from its readers |
+| `src/feed.ts` | The podcast feed and the pre-publication check for missing episodes and missing or shortened fields |
 | `src/market-holidays.json` | Days on which New York doesn't trade |
 | `src/morning_signal/node.py` | Starts the program from the Python package, with its ffmpeg |

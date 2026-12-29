@@ -266,3 +266,102 @@ test('an invalid date error does not repeat the rejected metadata value', () => 
       error instanceof Error && error.message === 'invalid episode date' && !error.message.includes(badDate),
   );
 });
+
+test('a legacy S3 prefix stays in episode identities and artwork but leaves channel links alone', () => {
+  const entry = input.episodes[0];
+  assert.ok(entry);
+  const settings = { ...input.settings, base_url: `${input.settings.base_url}/`, s3_prefix: '/podcast/' };
+  const xml = feed(settings, [entry], input.now);
+  const { channel } = new XMLParser({ ignoreAttributes: false }).parse(xml).rss;
+  const base = `${settings.base_url}podcast/`;
+  assert.equal(channel.link, settings.base_url);
+  assert.equal(channel.image.link, settings.base_url);
+  assert.equal(channel.image.url, base + settings.podcast.artwork);
+  assert.equal(channel['itunes:image']['@_href'], channel.image.url);
+  assert.equal(channel.item.guid, `${base}episodes/${entry.name}.mp3`);
+  assert.equal(channel.item.enclosure['@_url'], channel.item.guid);
+});
+
+test('only a valid script-only episode can be skipped before applying the cap', () => {
+  const first = input.episodes[0];
+  assert.ok(first);
+  const settings = { ...input.settings, feed_max_episodes: 1 };
+  const next = { ...first, name: '2028-03-02', episode: { date: '2028-03-02' } };
+  assert.equal(feed(settings, [first, next], input.now), feed(settings, [first], input.now));
+  for (const episode of [null, undefined, []]) {
+    const broken = { ...next, episode } as unknown as EpisodeEntry;
+    assert.throws(() => feed(settings, [first, broken], input.now), /invalid episode metadata/);
+  }
+});
+
+test('different source directories cannot give two episodes the same guid', () => {
+  const first = input.episodes[0];
+  assert.ok(first);
+  const copy = {
+    name: '2028-03-02',
+    size: first.size,
+    episode: { date: '2028-03-02', audio_file: `/new/${first.name}.mp3` },
+  };
+  assert.throws(() => feed(input.settings, [first, copy], input.now), /duplicate episode audio/);
+});
+
+test('custom titles and identical generation times do not block normal rotation', () => {
+  const settings = { ...input.settings, feed_max_episodes: 3 };
+  const days = [10, 11, 12, 13].map((day) => {
+    const date = `2026-05-${day}`;
+    const name = `${date}-am`;
+    return { name, size: 1, episode: { date, title: 'Special', generated_at: input.now, audio_file: `${name}.mp3` } };
+  });
+  const live = feed(settings, days.slice(0, 3), input.now);
+  const made = feed(settings, days, input.now);
+  assert.deepEqual(lost(live, made, 3), []);
+  assert.deepEqual(lost(live, made, '2026-05-11-am'), []);
+});
+
+test('renaming custom audio and changing its title cannot age out the same metadata name', () => {
+  const entry = input.episodes.find(({ name }) => name === '2028-03-04-am');
+  assert.ok(entry);
+  const settings = { ...input.settings, feed_max_episodes: 1 };
+  const changed = { ...entry, episode: { ...entry.episode, title: 'New', audio_file: '/x.mp3' } };
+  const made = feed(settings, [changed], input.now);
+  const live = feed(settings, [entry], input.now);
+  for (const limit of [1, entry.name]) {
+    assert.deepEqual(lost(live, made, limit), [`${settings.base_url}/episodes/${entry.name}.mp3`]);
+  }
+  const newer = feed(settings, input.episodes, input.now);
+  assert.deepEqual(lost(Buffer.from(made), newer, 1), []);
+});
+
+test('a malformed or inconsistent cutoff cannot excuse a missing catalogue', () => {
+  const live = feed(input.settings, input.episodes, input.now);
+  const empty = feed(input.settings, [], input.now);
+  for (const limit of ['unknown', '2028-02-31-am', '2028-03-06', -1, 1.5, Number.NaN]) {
+    assert.throws(() => lost(live, empty, limit), /invalid feed/);
+  }
+});
+
+test('a waiting remake can be shorter on retry but cannot lose fields or audio', () => {
+  const entry = input.episodes.find(({ name }) => name === '2028-03-04-am');
+  assert.ok(entry);
+  const live = feed(input.settings, [entry], input.now);
+  const remake = {
+    ...entry,
+    size: 1,
+    episode: { ...entry.episode, title: 'T', script: 'One two three four.', published_at: null },
+  };
+  const made = feed(input.settings, [...input.episodes.filter((e) => e.name !== entry.name), remake], input.now);
+  const fresh = new Set([`${entry.name}.mp3`]);
+  assert.ok(lost(live, made, 4).length > 0);
+  assert.deepEqual(lost(live, made, 4, fresh), []);
+  const broken = feed(
+    input.settings,
+    [{ ...remake, size: 0, episode: { ...remake.episode, script: 'Short.' } }],
+    input.now,
+  );
+  const losses = lost(live, broken, 4, fresh);
+  assert.ok(losses.some((loss) => loss.includes('duration')));
+  assert.ok(losses.some((loss) => loss.includes('length')));
+  assert.deepEqual(lost(live, feed(input.settings, [], input.now), 4, fresh), [
+    `${input.settings.base_url}/episodes/${entry.name}.mp3`,
+  ]);
+});

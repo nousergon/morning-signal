@@ -15,6 +15,7 @@ import { basename } from 'node:path';
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
 
 const ITUNES_NS = 'http://www.itunes.com/dtds/podcast-1.0.dtd';
+const METADATA = 'metadata:';
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
 
@@ -33,6 +34,7 @@ export interface Podcast {
 export interface Settings {
   podcast: Podcast;
   base_url: string;
+  s3_prefix?: string;
   speed?: number;
   feed_max_episodes?: number;
   tts?: { speed?: number };
@@ -69,10 +71,7 @@ interface DateParts {
 interface ParsedItem {
   guid: string;
   fields: Map<string, string>;
-  metaKey: string;
-  stem: string;
-  metadataName: string;
-  pubDateMs: number | null;
+  metadataName: string | null;
 }
 
 interface ParsedFeed {
@@ -207,6 +206,11 @@ function wordCount(text: string): number {
   return text.split(PY_SPACE_RUN).filter((part) => part.length > 0).length;
 }
 
+function episodeLimit(limit: number): number {
+  if (!Number.isSafeInteger(limit) || limit < 0) throw new Error('invalid feed limit');
+  return limit;
+}
+
 export function feed(settings: Settings, episodes: EpisodeEntry[], now: Date | string): string {
   const pc = settings?.podcast;
   if (
@@ -221,26 +225,35 @@ export function feed(settings: Settings, episodes: EpisodeEntry[], now: Date | s
 
   const baseUrl = settings.base_url;
   const trimmedBase = baseUrl.replace(/\/+$/, '');
-  const url = (path: string): string => `${trimmedBase}/${path}`;
-  const rawLimit = settings.feed_max_episodes ?? 90;
-  if (!Number.isInteger(rawLimit) || rawLimit < 0) throw new Error('invalid feed limit');
-  const limit = rawLimit;
+  // Legacy settings split the public resource base between the host and the S3 prefix.
+  const prefix = (settings.s3_prefix ?? '').replace(/^\/+|\/+$/g, '');
+  const resourceBase = prefix ? `${trimmedBase}/${prefix}` : trimmedBase;
+  const url = (path: string): string => `${resourceBase}/${path}`;
+  const limit = episodeLimit(settings.feed_max_episodes ?? 90);
   const parsedSpeed = Number(settings.speed ?? settings.tts?.speed ?? 1);
   const speed = Number.isFinite(parsedSpeed) && parsedSpeed !== 0 ? parsedSpeed : 1;
 
   const names = new Set<string>();
+  const audioFiles = new Set<string>();
+  const playable = [];
   for (const entry of episodes) {
     if (!entry || typeof entry !== 'object' || typeof entry.name !== 'string' || entry.name.length === 0) {
       throw new Error('invalid episode entry');
     }
     if (names.has(entry.name)) throw new Error('duplicate episode name');
     names.add(entry.name);
+    const meta = entry.episode;
+    if (!meta || typeof meta !== 'object' || Array.isArray(meta)) throw new Error('invalid episode metadata');
+    if (meta.audio_file == null || meta.audio_file === '') continue;
+    if (typeof meta.audio_file !== 'string') throw new Error('invalid audio file');
+    const audioFilename = basename(meta.audio_file);
+    if (!audioFilename || pyStrip(audioFilename) !== audioFilename) throw new Error('invalid audio file');
+    if (audioFiles.has(audioFilename)) throw new Error('duplicate episode audio');
+    audioFiles.add(audioFilename);
+    playable.push({ ...entry, audioFilename });
   }
 
-  const shown = [...episodes]
-    .filter((entry) => Boolean(entry.episode?.audio_file))
-    .sort((a, b) => (a.name < b.name ? 1 : a.name > b.name ? -1 : 0))
-    .slice(0, limit);
+  const shown = playable.sort((a, b) => (a.name < b.name ? 1 : a.name > b.name ? -1 : 0)).slice(0, limit);
 
   const lines: string[] = [];
   const add = (indent: string, tag: string, text: string): void => {
@@ -290,11 +303,7 @@ export function feed(settings: Settings, episodes: EpisodeEntry[], now: Date | s
       throw new Error('invalid episode size');
     }
     const meta = entry.episode;
-    if (!meta || typeof meta !== 'object') throw new Error('invalid episode metadata');
-    if (typeof meta.audio_file !== 'string' || meta.audio_file.length === 0) throw new Error('invalid audio file');
-    const audioFilename = basename(meta.audio_file);
-    if (!audioFilename) throw new Error('invalid audio file');
-
+    const audioFilename = entry.audioFilename;
     const dateParts = parseDateOnly(meta.date);
     if (!dateParts) throw new Error('invalid episode date');
     const dateStr = meta.date as string;
@@ -333,6 +342,10 @@ export function feed(settings: Settings, episodes: EpisodeEntry[], now: Date | s
     const audioUrl = url(`episodes/${audioFilename}`);
 
     lines.push('    <item>');
+    // Preserve the ordering key across publication when the MP3 has a different stem.
+    if (entry.name !== guidStem(audioFilename)) {
+      lines.push(`      <!--${METADATA}${isEpisodeName(entry.name) ? entry.name : ''}-->`);
+    }
     add('      ', 'title', title);
     add('      ', 'description', description);
     add('      ', 'pubDate', formatHttp(pubDate));
@@ -443,7 +456,7 @@ function itemFields(item: XmlNode): Map<string, string> {
   };
   const walk = (node: XmlNode): void => {
     const tag = nodeTag(node);
-    if (!tag || tag === '#text') return;
+    if (!tag || tag === '#text' || tag === '#comment') return;
     add(tag, '', directText(node));
     for (const [attribute, value] of attributesOf(node)) {
       const name = attribute.startsWith('@_') ? attribute.slice(2) : attribute;
@@ -465,31 +478,20 @@ function guidStem(guid: string): string {
   return dot > 0 ? filename.slice(0, dot) : filename;
 }
 
-const HTTP_DATE = /^[A-Z][a-z]{2}, (\d{2}) ([A-Z][a-z]{2}) (\d{4}) (\d{2}):(\d{2}):(\d{2}) ([+-])(\d{2})(\d{2})$/;
-
-function pubDateMs(text: string): number | null {
-  const match = HTTP_DATE.exec(text);
-  if (!match) return null;
-  const month = MONTHS.indexOf(match[2] as (typeof MONTHS)[number]);
-  if (month === -1) return null;
-  const year = Number(match[3]);
-  const day = Number(match[1]);
-  const hour = Number(match[4]);
-  const minute = Number(match[5]);
-  const second = Number(match[6]);
-  const sign = match[7] === '-' ? -1 : 1;
-  const offset = sign * (Number(match[8]) * 60 + Number(match[9]));
-  return Date.UTC(year, month, day, hour, minute, second) - offset * 60_000;
+function isEpisodeName(name: string): boolean {
+  return parseDateOnly(name.replace(/-(am|pm)$/, '')) !== null;
 }
 
-function metadataNameFor(title: string, pubDate: string): string {
-  const titled = /^Morning Signal — (\d{4}-\d{2}-\d{2})(?: (AM|PM))?$/.exec(title);
-  if (titled) return titled[2] ? `${titled[1]}-${titled[2].toLowerCase()}` : (titled[1] ?? '');
-  const date = /\d{2} ([A-Z][a-z]{2}) (\d{4})/.exec(pubDate);
-  if (!date) return '';
-  const month = MONTHS.indexOf(date[1] as (typeof MONTHS)[number]);
-  if (month === -1) return '';
-  return `${date[2]}-${pad2(month + 1)}-${pad2(Number(date[0].slice(0, 2)))}`;
+// Python feeds conventionally use the metadata stem as the MP3 stem. An
+// unrecognised legacy filename cannot prove that an episode aged out.
+function metadataName(item: XmlNode, guid: string): string | null {
+  const markers = childrenOf(item)
+    .filter((child) => nodeTag(child) === '#comment')
+    .map(directText)
+    .filter((text) => text.startsWith(METADATA));
+  if (markers.length > 1) throw new Error('ambiguous episode metadata');
+  const stem = markers[0]?.slice(METADATA.length) ?? guidStem(guid);
+  return isEpisodeName(stem) ? stem : null;
 }
 
 function parseFeed(xml: string, which: string): ParsedFeed {
@@ -501,6 +503,7 @@ function parseFeed(xml: string, which: string): ParsedFeed {
     ignoreAttributes: false,
     attributeNamePrefix: '@_',
     textNodeName: '#text',
+    commentPropName: '#comment',
     parseTagValue: false,
     parseAttributeValue: false,
     trimValues: false,
@@ -515,7 +518,7 @@ function parseFeed(xml: string, which: string): ParsedFeed {
   if (!Array.isArray(parsed)) throw new Error(`${which} feed is not readable`);
   const roots = parsed.filter(isNode).filter((node) => {
     const tag = nodeTag(node);
-    return tag !== undefined && !tag.startsWith('?') && !tag.startsWith('!');
+    return tag !== undefined && tag !== '#comment' && !tag.startsWith('?') && !tag.startsWith('!');
   });
   if (roots.length !== 1) throw new Error(`${which} feed is not readable`);
   const root = roots[0];
@@ -552,18 +555,7 @@ function parseFeed(xml: string, which: string): ParsedFeed {
     if (seen.has(guid)) throw new Error(`${which} feed has a repeated guid`);
     seen.add(guid);
 
-    const fields = itemFields(item);
-    const title = fields.get('title') ?? '';
-    const pubDate = fields.get('pubDate') ?? '';
-    const metaKey = title || pubDate ? `${title}\u0000${pubDate}` : '';
-    items.push({
-      guid,
-      fields,
-      metaKey,
-      stem: guidStem(guid),
-      metadataName: metadataNameFor(title, pubDate),
-      pubDateMs: pubDateMs(pubDate),
-    });
+    items.push({ guid, fields: itemFields(item), metadataName: metadataName(item, guid) });
   }
   return { items };
 }
@@ -585,61 +577,38 @@ function sizes(next: string, live: string): [number, number] {
   return [codePointLength(next), codePointLength(live)];
 }
 
-export function lost(live: string | Uint8Array, made: string | Uint8Array, limit: number | string): string[] {
+/** The publisher supplies MP3 basenames still waiting for upload, including retries. */
+export function lost(
+  live: string | Uint8Array,
+  made: string | Uint8Array,
+  limit: number | string,
+  fresh: ReadonlySet<string> = new Set(),
+): string[] {
   const liveFeed = parseFeed(decodeFeed(live, 'live'), 'live');
   const madeFeed = parseFeed(decodeFeed(made, 'new'), 'new');
   const madeByGuid = new Map(madeFeed.items.map((item) => [item.guid, item]));
-  const madeMetaKeys = new Set(madeFeed.items.map((item) => item.metaKey).filter((key) => key !== ''));
-
-  let cap: number | null = null;
+  const oldest = madeFeed.items.at(-1)?.metadataName;
   let cutoff: string | null = null;
-  if (typeof limit === 'number') {
-    if (Number.isFinite(limit) && limit > 0) cap = Math.trunc(limit);
-  } else if (typeof limit === 'string') {
-    const trimmed = limit.trim();
-    if (/^\d+$/.test(trimmed)) {
-      const value = Number(trimmed);
-      if (Number.isFinite(value) && value > 0) cap = value;
-    } else if (trimmed !== '') {
-      cutoff = trimmed;
-    }
+  if (typeof limit === 'number' || /^\d+$/.test(limit)) {
+    const cap = episodeLimit(Number(limit));
+    if (cap > 0 && madeFeed.items.length === cap && oldest) cutoff = oldest;
+  } else if (limit !== '') {
+    if (!isEpisodeName(limit) || limit !== oldest) throw new Error('invalid feed cutoff');
+    cutoff = limit;
   }
-
-  const oldestMade =
-    cap !== null && madeFeed.items.length >= cap ? madeFeed.items[madeFeed.items.length - 1] : undefined;
-
-  const olderThan = (liveItem: ParsedItem, madeItem: ParsedItem): boolean => {
-    if (liveItem.metadataName && madeItem.metadataName) {
-      if (liveItem.metadataName !== madeItem.metadataName) return liveItem.metadataName < madeItem.metadataName;
-      return false;
-    }
-    if (liveItem.pubDateMs !== null && madeItem.pubDateMs !== null && liveItem.pubDateMs !== madeItem.pubDateMs) {
-      return liveItem.pubDateMs < madeItem.pubDateMs;
-    }
-    return liveItem.stem < madeItem.stem;
-  };
 
   const losses: string[] = [];
   for (const liveItem of liveFeed.items) {
     const madeItem = madeByGuid.get(liveItem.guid);
     if (!madeItem) {
-      const sameEpisode = liveItem.metaKey !== '' && madeMetaKeys.has(liveItem.metaKey);
-      let exempt = false;
-      if (!sameEpisode) {
-        if (cutoff !== null) {
-          const liveName = liveItem.metadataName || liveItem.stem;
-          exempt = liveName < cutoff;
-        } else if (oldestMade !== undefined) {
-          exempt = olderThan(liveItem, oldestMade);
-        }
-      }
-      if (!exempt) losses.push(liveItem.guid);
+      if (!cutoff || !liveItem.metadataName || liveItem.metadataName >= cutoff) losses.push(liveItem.guid);
       continue;
     }
+    const waiting = fresh.has(basename(liveItem.guid));
     for (const [field, liveText] of liveItem.fields) {
       const newText = madeItem.fields.get(field) ?? '';
       const [newSize, liveSize] = sizes(newText, liveText);
-      if (newSize < liveSize) {
+      if (newSize < liveSize && (!waiting || !newSize)) {
         losses.push(`${liveItem.guid}: ${field} ${newSize} of ${liveSize}`);
       }
     }
