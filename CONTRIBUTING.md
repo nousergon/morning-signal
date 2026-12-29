@@ -86,7 +86,5 @@ Never commit: credentials or where they are kept; account ids, bucket or role na
 | `src/day.ts` | The Seattle episode date, edition, filename, and opener |
 | `src/market-holidays.json` | Days on which New York doesn't trade |
 | `src/script.ts` | Formats the news digest and model request, then checks and cleans the answer |
-| `src/voice.ts` | Splits the script for Google Text-to-Speech, joins the MP3 parts and adjusts playback speed with ffmpeg |
 | `test/script.test.ts` | Tests the episode day and script step, including the opening fixtures |
-| `test/voice.test.ts` | Tests speech limits, preservation of signed numbers and ranges when splitting, retries and atomic MP3 replacement |
 | `src/morning_signal/node.py` | Starts the program from the Python package, with its ffmpeg |
