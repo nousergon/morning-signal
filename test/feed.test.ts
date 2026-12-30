@@ -32,6 +32,10 @@ test('preserves XML punctuation and curly quotes in the title, script and audio 
   assert.equal(parsed['itunes:duration'], undefined);
 });
 
+test('counts words separated by Unicode next lines when estimating duration', () => {
+  assert.equal(item('one\u0085two\u0085three\u0085four')['itunes:duration'], '00:00:01');
+});
+
 test('counts supplementary characters once before cutting back to the last space', () => {
   const prefix = `${'🚢'.repeat(497)} a`;
   assert.equal(item(`${prefix} end`).description, `${prefix}...`);
@@ -40,6 +44,18 @@ test('counts supplementary characters once before cutting back to the last space
 function rss(...ids: string[]): string {
   return `<rss><channel>${ids.map((id) => `<item><guid>${id}</guid></item>`).join('')}</channel></rss>`;
 }
+
+test('equivalent XML character references do not change a GUID', () => {
+  assert.deepEqual(lost(rss('a&#38;b'), rss('a&amp;b'), 2), []);
+  assert.deepEqual(lost(rss('a&#x26;b'), rss('a&amp;b'), 2), []);
+  assert.deepEqual(lost(rss('<![CDATA[a&#0;b]]>'), rss('a&amp;#0;b'), 2), []);
+});
+
+test('invalid XML references cannot disappear or turn into a matching GUID', () => {
+  for (const id of ['a&#0;b', 'a&#xD800;b', 'a&#x110000;b', 'a&nbsp;b']) {
+    assert.throws(() => lost(rss(id), rss('ab'), 2), /Cannot read RSS feed/);
+  }
+});
 
 test('reports even the oldest missing GUID when the new feed is short', () => {
   assert.deepEqual(lost(rss('002', '001'), rss('002'), 2), ['001']);

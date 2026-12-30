@@ -50,7 +50,7 @@ function notes(script: string, date: string): string {
 }
 
 function duration(script: string, speed: number): string {
-  const words = script.match(/\S+/gu)?.length ?? 0;
+  const words = script.match(/\P{White_Space}+/gu)?.length ?? 0;
   const seconds = Math.floor(((words / 150) * 60) / speed);
   if (!seconds) return '';
   const time = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
@@ -113,6 +113,7 @@ export function feed(settings: Settings, episodes: readonly Entry[], now: Date |
 
 const parser = new XMLParser({
   parseTagValue: false,
+  htmlEntities: true, // Decode numeric character references in GUIDs.
   ignoreDeclaration: true,
   ignorePiTags: true,
   isArray(tag, path) {
@@ -122,8 +123,22 @@ const parser = new XMLParser({
   },
 });
 
+// fast-xml-parser silently drops some invalid references, which can merge distinct GUIDs.
+function checkReferences(text: string): void {
+  const references = /<!\[CDATA\[[\s\S]*?\]\]>|<!--[\s\S]*?-->|<\?[\s\S]*?\?>|&([^;<&\s]*);/gu;
+  for (const [, name] of text.matchAll(references)) {
+    if (name === undefined || /^(amp|lt|gt|quot|apos)$/.test(name)) continue;
+    if (!/^#(?:\d+|x[\da-fA-F]+)$/.test(name)) throw new Error();
+    const point = Number(`0${name.slice(1)}`);
+    if (!/^[\t\n\r\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]$/u.test(String.fromCodePoint(point))) {
+      throw new Error();
+    }
+  }
+}
+
 function guids(text: string): string[] {
   try {
+    checkReferences(text);
     const document = parser.parse(text, true);
     if (Object.keys(document).length !== 1) throw new Error();
     const channel = document.rss.channel;
