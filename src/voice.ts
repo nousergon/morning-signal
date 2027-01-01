@@ -3,6 +3,9 @@ import { mkdtemp, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
+/** Its text is this file's own: never the text, the token, or what the voice service or ffmpeg says. */
+export class VoiceError extends Error {}
+
 type VoiceOptions = {
   languageCode: string;
   name: string;
@@ -35,7 +38,7 @@ function* sentences(script: string) {
         if (i - start < sentenceLimit) wordCut = i;
       }
       const cut = commaCut ?? wordCut;
-      if (cut === undefined) throw new Error('speak: sentence cannot fit at a whitespace boundary');
+      if (cut === undefined) throw new VoiceError('speak: sentence cannot fit at a whitespace boundary');
       yield { sentence: `${chars.slice(start, commaCut === undefined ? cut : cut - 1).join('')}.`, separator: ' ' };
       start = cut;
       while (/\s/.test(chars[start] ?? '')) start++;
@@ -69,7 +72,7 @@ function decode(content: string, status: number): Buffer {
   try {
     answer = JSON.parse(content);
   } catch {
-    throw new Error(`speak: invalid JSON (HTTP ${status})`);
+    throw new VoiceError(`speak: invalid JSON (HTTP ${status})`);
   }
   const audio = answer && typeof answer === 'object' && 'audioContent' in answer && answer.audioContent;
   if (typeof audio === 'string' && audio) {
@@ -77,7 +80,7 @@ function decode(content: string, status: number): Buffer {
     const bytes = Buffer.from(audio, 'base64');
     if (bytes.toString('base64') === audio) return bytes;
   }
-  throw new Error(`speak: invalid audio (HTTP ${status})`);
+  throw new VoiceError(`speak: invalid audio (HTTP ${status})`);
 }
 
 async function synthesize(text: string, options: VoiceOptions): Promise<Buffer> {
@@ -92,16 +95,16 @@ async function synthesize(text: string, options: VoiceOptions): Promise<Buffer> 
       try {
         await wait(1000 * 2 ** (attempt - 1));
       } catch {
-        throw new Error('speak: retry wait failed');
+        throw new VoiceError('speak: retry wait failed');
       }
     }
     let token: string;
     try {
       token = await options.token();
     } catch {
-      throw new Error('speak: authentication failed');
+      throw new VoiceError('speak: authentication failed');
     }
-    if (typeof token !== 'string' || !bearerToken.test(token)) throw new Error('speak: invalid token');
+    if (typeof token !== 'string' || !bearerToken.test(token)) throw new VoiceError('speak: invalid token');
 
     let status: number;
     let content = '';
@@ -119,55 +122,49 @@ async function synthesize(text: string, options: VoiceOptions): Promise<Buffer> 
       else void response.body?.cancel().catch(() => {});
     } catch {
       if (attempt < maxAttempts) continue;
-      throw new Error('speak: connection failed');
+      throw new VoiceError('speak: connection failed');
     }
     if (status === 200) return decode(content, status);
     if (attempt === maxAttempts || (status !== 429 && (status < 500 || status >= 600))) {
-      throw new Error(`speak: HTTP ${status}`);
+      throw new VoiceError(`speak: HTTP ${status}`);
     }
   }
 }
 
 function fileError(error: NodeJS.ErrnoException): never {
-  throw new Error(`speak: audio file operation failed (${error.code ?? 'Error'})`);
+  throw new VoiceError(`speak: audio file operation failed (${error.code ?? 'Error'})`);
 }
 
 function startFfmpeg(program: string, args: string[]) {
-  return spawn(program, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+  return spawn(program, args, { stdio: 'ignore' });
 }
 
 async function adjustSpeed(input: string, output: string, { start = startFfmpeg, speed }: VoiceOptions) {
   const args = ['-y', '-i', input, '-filter:a', `atempo=${speed}`, '-vn', output];
-  const startError = new Error('speak: could not start ffmpeg');
+  const startError = new VoiceError('speak: could not start ffmpeg');
   let child: ChildProcess;
   try {
     child = start(process.env.FFMPEG || 'ffmpeg', args);
   } catch {
     throw startError;
   }
-  let tail = '';
-  child.stderr?.setEncoding('utf8').on('data', (data: string) => {
-    tail = (tail + data).slice(-4096);
-  });
   await new Promise<void>((resolve, reject) => {
     child.once('error', () => reject(startError));
     child.once('close', (code, signal) => {
       if (code === 0) resolve();
-      else {
-        const lines = tail.replaceAll(input, 'in.mp3').replaceAll(output, 'out.mp3').trimEnd().split('\n').slice(-5);
-        reject(new Error(`speak: ffmpeg failed (${code ?? signal})\n${lines.join('\n')}`));
-      }
+      else reject(new VoiceError(`speak: ffmpeg failed (${code ?? signal})`));
     });
   });
   const result = await stat(output).catch(fileError);
-  if (!result.isFile() || !result.size) throw new Error('speak: invalid ffmpeg output');
+  if (!result.isFile() || !result.size) throw new VoiceError('speak: invalid ffmpeg output');
 }
 
-export async function speak(script: string, file: string, options: VoiceOptions): Promise<void> {
-  if (!Number.isFinite(options.speed) || options.speed <= 0) throw new Error('speak: invalid speed');
-  if (!options.languageCode?.trim() || !options.name?.trim()) throw new Error('speak: missing voice settings');
+/** Writes the sound to the file. Returns in how many parts the voice service read the script. */
+export async function speak(script: string, file: string, options: VoiceOptions): Promise<number> {
+  if (!Number.isFinite(options.speed) || options.speed <= 0) throw new VoiceError('speak: invalid speed');
+  if (!options.languageCode?.trim() || !options.name?.trim()) throw new VoiceError('speak: missing voice settings');
   const texts = [...parts(script)];
-  if (!texts.length) throw new Error('speak: empty script');
+  if (!texts.length) throw new VoiceError('speak: empty script');
   const audio = [];
   for (const text of texts) audio.push(await synthesize(text, options));
 
@@ -181,4 +178,5 @@ export async function speak(script: string, file: string, options: VoiceOptions)
   } finally {
     await rm(dir, { recursive: true, force: true }).catch(fileError);
   }
+  return texts.length;
 }

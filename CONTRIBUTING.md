@@ -91,4 +91,6 @@ Never commit: credentials or where they are kept; account ids, bucket or role na
 | `src/market-holidays.json` | Days on which New York doesn't trade |
 | `src/script.ts` | Formats the news digest and model request, then checks and cleans the answer |
 | `test/script.test.ts` | Tests the episode day and script step, including the opening fixtures |
+| `src/alone.ts` | Keeps a second run away while one is at work |
+| `test/alone.test.ts` | Tests it with a second process |
 | `src/morning_signal/node.py` | Starts the program from the Python package, with its ffmpeg |
