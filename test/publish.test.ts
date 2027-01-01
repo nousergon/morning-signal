@@ -243,10 +243,18 @@ test('damaged archive data names the key without exposing contents or replacing 
 });
 
 test('a file that does not belong into the archive stops the run without its name in the error', async () => {
-  const store = memory();
-  store.objects.set('trial/private.json', '{}');
-  await assert.rejects(publish(store, settings, episode, sound), { message: 'Unknown file in trial/' });
-  assert.deepEqual(store.writes, []);
+  for (const key of [
+    'private',
+    'private.json',
+    '2028-02-31-am.json',
+    '2028-03-05-xm.json',
+    '2028-03-05-am.json.json',
+  ]) {
+    const store = memory();
+    store.objects.set(`trial/${key}`, '{}');
+    await assert.rejects(publish(store, settings, episode, sound), { message: 'Unknown file in trial/' });
+    assert.deepEqual(store.writes, []);
+  }
 });
 
 test('a same-day retry reports a damaged record before overwriting it', async () => {
