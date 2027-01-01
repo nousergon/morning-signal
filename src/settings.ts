@@ -78,6 +78,7 @@ const schema = shared(
 );
 
 export const configVariable = 'MORNING_SIGNAL_CONFIG';
+export const voiceVariable = 'MORNING_SIGNAL_GOOGLE_KEY';
 
 /** Its text can name a key that the schema doesn't know. `known` holds only the schema's own keys. */
 export class SettingsError extends Error {
