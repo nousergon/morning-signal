@@ -78,7 +78,16 @@ const schema = shared(
 );
 
 export const configVariable = 'MORNING_SIGNAL_CONFIG';
-export class SettingsError extends Error {}
+
+/** Its text can name a key that the schema doesn't know. `known` holds only the schema's own keys. */
+export class SettingsError extends Error {
+  readonly known: string;
+
+  constructor(message: string, known = message) {
+    super(message);
+    this.known = known;
+  }
+}
 
 export function settings(source: string) {
   let input: unknown;
@@ -94,7 +103,10 @@ export function settings(source: string) {
 
   const issues = result.error.issues;
   const issue = issues.find((entry) => entry.code === 'unrecognized_keys') ?? issues[0];
-  const path = [...(issue?.path ?? [])];
-  if (issue?.code === 'unrecognized_keys') path.push(issue.keys.join(', '));
+  const path = issue?.path ?? [];
+  if (issue?.code === 'unrecognized_keys') {
+    const known = [...path, 'unknown key'].join('.');
+    throw new SettingsError([...path, issue.keys.join(', ')].join('.'), known);
+  }
   throw new SettingsError(path.join('.') || configVariable);
 }

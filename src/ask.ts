@@ -7,6 +7,8 @@ const failure = z.object({
   resetsAt: z.string().trim().min(1).nullish(),
 });
 
+export const modelName = /^[A-Za-z0-9._-]{1,100}$/;
+
 export class ConnectorError extends Error {
   readonly meaning: string;
   readonly resetsAt?: string;
@@ -34,7 +36,7 @@ function connectorError(stderr: string): ConnectorError {
 }
 
 export function askModel(model: string) {
-  if (!/^[A-Za-z0-9._-]{1,100}$/.test(model)) throw new Error('askModel: invalid model');
+  if (!modelName.test(model)) throw new Error('askModel: invalid model');
 
   return async (system: string, user: string): Promise<string> => {
     try {
