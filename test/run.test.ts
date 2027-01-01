@@ -185,11 +185,19 @@ const sound = 'sound of boats';
 function trialParts() {
   const objects = new Map<string, string>();
   const folders: string[] = [];
+  const current = async (key: string) => {
+    const text = objects.get(key);
+    return text === undefined ? { version: null } : { text, version: text };
+  };
   const trial: Trial = {
     voiceKey: 'name',
     bucket: () => ({
+      current,
       read: async (key) => objects.get(key),
-      write: async (key, body) => void objects.set(key, Buffer.from(body).toString()),
+      write: async (key, body, _type, version) => {
+        if (version !== undefined) assert.equal((await current(key)).version, version);
+        objects.set(key, Buffer.from(body).toString());
+      },
       size: async (key) => objects.get(key)?.length,
       list: async (prefix) =>
         [...objects.keys()].filter((key) => key.startsWith(prefix)).map((key) => ({ key, size: 1 })),
@@ -208,7 +216,7 @@ test('a trial does not miss its feed, print the script or leave its temporary fo
   const { done, printed, lines } = await draft({}, {}, trial);
   assert.equal(done, true);
   assert.deepEqual(printed, []);
-  assert.match(objects.get(feedKey) ?? '', /episodes\/trial-2028-03-07-am\.mp3" length="14"/);
+  assert.match(objects.get(feedKey) ?? '', /episodes\/trial-2028-03-07-am-[0-9a-f]{16}\.mp3" length="14"/);
   assert.equal(JSON.parse(objects.get('trial/2028-03-07-am.json') ?? '').script, `Welcome to Morning Signal. ${body}`);
   assert.deepEqual([folders.length, existsSync(folders[0] ?? '')], [1, false]);
   assert.deepEqual(lines.slice(-2), [
@@ -233,15 +241,14 @@ test('a second trial of a day does not pay for model and voice again, but repair
   }
 });
 
-test('a trial that stopped before its entry, or has no voice key, is not taken for a made one', async () => {
+test('a trial without a voice key does not ask the model, and is not taken for a made one', async () => {
   const { trial, objects } = trialParts();
-  objects.set('episodes/trial-2028-03-07-am.mp3', 'an unfinished trial');
   const keyless = await draft({}, {}, { ...trial, voiceKey: undefined });
   assert.deepEqual([keyless.done, keyless.asked.length], [false, 0]);
   const why = 'invalid setting: MORNING_SIGNAL_GOOGLE_KEY';
   assert.deepEqual(keyless.lines.at(-1), { step: 'trial', outcome: 'error', seconds: 0, why });
   assert.equal((await draft({}, {}, trial)).done, true);
-  assert.equal(objects.get('episodes/trial-2028-03-07-am.mp3'), sound);
+  assert.equal(objects.has(feedKey), true);
 });
 
 test('a failed voice does not change the feed, leave its folder or log a secret', async () => {
