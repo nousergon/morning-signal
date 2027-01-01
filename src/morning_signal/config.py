@@ -120,8 +120,7 @@ class _Settings(_Block):
     schedule: Optional[_Schedule] = None
     notifications: Optional[_Notifications] = None
     prompts: _Prompts
-    searches: Any = None  # These two are read by the TypeScript version only, which shares the file.
-    drill: Any = None
+    searches: Any = None  # Only the TypeScript version reads it, from the same file.
 
 
 def load_config() -> dict:
