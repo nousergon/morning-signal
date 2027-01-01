@@ -7,6 +7,7 @@ import { feed, lost } from './feed.ts';
 type Store = ReturnType<typeof bucket>;
 type Settings = Parameters<typeof feed>[0];
 const archive = 'trial/';
+const ownKey = /^trial\/\d{4}-\d\d-\d\d-[ap]m\.json$/;
 const feedKey = 'episodes/trial-feed.xml';
 
 const fields = z.object({
@@ -46,6 +47,8 @@ function readEntry(key: string, text: string | undefined) {
 async function archived(store: Store) {
   const items = [];
   for (const { key } of await store.list(archive)) {
+    // Errors name the keys of this archive. What else someone put there is named nowhere.
+    if (!ownKey.test(key)) throw new Error(`Unknown file in ${archive}`);
     const item = readEntry(key, await store.read(key));
     const { audio_file, audio_bytes: size } = item.episode;
     if ((await store.size(`episodes/${audio_file}`)) !== size) throw new Error(`Missing or damaged audio for ${key}`);
