@@ -60,14 +60,6 @@ function trialFeed(settings: Settings, items: readonly Item[], limit = settings.
   return feed({ ...settings, podcast, feed_max_episodes: limit }, entries, new Date(built));
 }
 
-function feedWith(settings: Settings, own: Item, items: readonly Item[]) {
-  const xml = trialFeed(settings, items);
-  if (lost(trialFeed(settings, [own]), xml, settings.feed_max_episodes).length) {
-    throw new Error('Trial feed omits episode');
-  }
-  return xml;
-}
-
 async function writeFeed(store: Store, xml: string) {
   await store.write(feedKey, xml, 'application/rss+xml');
   if ((await store.read(feedKey)) !== xml) throw new Error('Trial feed verification failed');
@@ -85,7 +77,8 @@ async function write(
   const { name, key, script_file, audio_file } = files(parsed.data);
   const current = { ...parsed.data, script_file, audio_file };
   const own = { name, episode: current, size: mp3.length };
-  const xml = feedWith(settings, own, [...items, own]); // Before anything is written.
+  const xml = trialFeed(settings, [...items, own]);
+  lost(xml, xml, Infinity); // Throws when a reader could not read it, before anything is written.
   const body = JSON.stringify(current);
 
   await store.write(`episodes/${audio_file}`, mp3, 'audio/mpeg');
@@ -104,20 +97,22 @@ async function write(
  */
 export async function publishTrial(
   store: Store,
-  settings: Settings,
+  settings: Settings & { s3_bucket: string },
   day: Day,
   make: () => Promise<Omit<z.input<typeof fields>, keyof Day> & { mp3: Uint8Array }>,
 ): Promise<boolean> {
-  return alone(`morning-signal-trial ${settings.base_url}`, async () => {
+  return alone(`morning-signal ${settings.s3_bucket}/${feedKey}`, async () => {
     const previous = await store.read(feedKey);
     const items = await archived(store);
-    // Against the entire archive, so that even a one-item feed can rotate.
-    if (previous !== undefined && lost(previous, trialFeed(settings, items, items.length), Infinity).length) {
-      throw new Error('Trial feed would lose a published episode');
+    // Of the entire archive, so that even a one-item feed can rotate. Made here because it checks every recording.
+    const all = trialFeed(settings, items, items.length);
+    if (lost(previous ?? all, all, Infinity).length) throw new Error('Trial feed would lose a published episode');
+    const { name } = files(day);
+    if (items.filter((item) => item.name > name).length >= settings.feed_max_episodes) {
+      throw new Error('Trial feed omits episode');
     }
-    const own = items.find(({ name }) => name === files(day).name);
-    if (own) {
-      const xml = feedWith(settings, own, items);
+    if (items.some((item) => item.name === name)) {
+      const xml = trialFeed(settings, items);
       if (previous !== xml) await writeFeed(store, xml);
       return false;
     }
