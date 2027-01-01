@@ -1,0 +1,139 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { test } from 'node:test';
+import { stringify } from 'yaml';
+import { ConnectorError } from '../src/ask.ts';
+import { BucketError } from '../src/bucket.ts';
+import { type Parts, run } from '../src/run.ts';
+
+const config = {
+  s3_bucket: 'show',
+  s3_region: 'west',
+  base_url: 'https://example.invalid',
+  podcast: { title: 'Boats', description: 'Shipping news' },
+  tts: { google_voice: 'Reader', google_language: 'en', speed: 1 },
+  feed_max_episodes: 10,
+  news_context: { s3_bucket: 'wire', s3_key: 'digest' },
+  prompts: { weekday: 'Markets', weekend: 'Stories' },
+  llm: JSON.stringify({ provider: 'krepis-agent', model: 'from-settings' }),
+};
+const digest = { date: '2028-03-07', sections: { harbour: [{ title: 'Boats are up.' }] } };
+const body = 'Boats are up today. '.repeat(125).trim();
+
+async function draft(files: Record<string, unknown> = {}, changes: Partial<Parts> = {}) {
+  const stored: Record<string, unknown> = { 'wire/digest': JSON.stringify(digest), ...files };
+  const asked: string[][] = [];
+  const printed: string[] = [];
+  const log: string[] = [];
+  const done = await run(
+    {
+      clock: () => new Date('2028-03-07T12:00:00Z'),
+      readFile: () => stringify(config),
+      buckets: () => (name) => ({
+        read: async (key) => {
+          const value = stored[`${name}/${key}`];
+          if (value instanceof Error) throw value;
+          return value as string | undefined;
+        },
+      }),
+      ask: (model) => async (system, user) => {
+        asked.push([model, system, user]);
+        return body;
+      },
+      print: (script) => {
+        printed.push(script);
+      },
+      log: (line) => log.push(line),
+      ...changes,
+    },
+    { settings: 'file' },
+  );
+  return { done, asked, printed, log, lines: log.map((line) => JSON.parse(line)) };
+}
+
+test("does not lose the day's opener, prompt or news, or the log line of a step", async () => {
+  const { done, asked, printed, lines } = await draft();
+  assert.equal(done, true);
+  assert.deepEqual(printed, [`Welcome to Morning Signal. ${body}`]);
+  assert.equal(asked.length, 1);
+  assert.deepEqual(asked[0]?.slice(0, 2), ['from-settings', 'Markets']);
+  assert.match(asked[0]?.[2] ?? '', /## Harbour\n- Boats are up\./);
+  assert.deepEqual(lines, [
+    { step: 'settings', outcome: 'ok', seconds: 0 },
+    { step: 'day', outcome: 'ok', seconds: 0, day: '2028-03-07' },
+    { step: 'news', outcome: 'ok', seconds: 0, words: 6 },
+    { step: 'model', outcome: 'ok', seconds: 0, model: 'from-settings' },
+    { step: 'script', outcome: 'ok', seconds: 0, model: 'from-settings', words: 504 },
+  ]);
+});
+
+test("does not ignore the person's choice of model", async () => {
+  const { asked, lines } = await draft({ 'show/schedule/model.json': '{"model":"chosen_2.x","note":1}' });
+  assert.equal(asked[0]?.[0], 'chosen_2.x');
+  assert.equal(lines[3].model, 'chosen_2.x');
+});
+
+test('does not stop at, hide or echo a bad model choice', async () => {
+  for (const [choice, why] of [
+    ['private', 'read: not JSON'],
+    ['{"model":"private/value"}', 'model.json: no valid model name'],
+    ['null', 'model.json: no valid model name'],
+    [new Error('private'), 'read failed'],
+    [new BucketError('read x: AccessDenied (HTTP 403)'), 'read x: AccessDenied (HTTP 403)'],
+  ] as const) {
+    const { done, asked, log, lines } = await draft({ 'show/schedule/model.json': choice });
+    assert.equal(done, true);
+    assert.equal(asked[0]?.[0], 'from-settings');
+    assert.deepEqual(lines[3], { step: 'model', outcome: 'warning', seconds: 0, why, model: 'from-settings' });
+    assert.doesNotMatch(log.join(), /private/);
+  }
+});
+
+test("does not ask a model about yesterday's, missing or unreadable news", async () => {
+  for (const [value, why] of [
+    [JSON.stringify({ ...digest, date: '2028-03-06' }), 'news: digest is for another day'],
+    [undefined, 'news: no digest in the bucket'],
+    ['private', 'read: not JSON'],
+  ]) {
+    const { done, asked, printed, lines } = await draft({ 'wire/digest': value });
+    assert.equal(done, false);
+    assert.deepEqual([asked, printed], [[], []]);
+    assert.deepEqual(lines.at(-1), { step: 'news', outcome: 'error', seconds: 0, why });
+  }
+});
+
+test("does not log the secret in an outside part's error", async () => {
+  const fail = () => {
+    throw new Error('private');
+  };
+  for (const [changes, step, why] of [
+    [{ readFile: fail }, 'settings', 'read MORNING_SIGNAL_CONFIG failed'],
+    [{ buckets: fail }, 'news', 'connect failed'],
+    [{ buckets: () => () => ({ read: fail }) }, 'news', 'read failed'],
+    [{ ask: () => async () => fail() }, 'script', 'writeScript: ask failed'],
+    [{ print: fail }, 'script', 'print failed'],
+  ] as [Partial<Parts>, string, string][]) {
+    const { done, log, lines } = await draft({}, changes);
+    assert.equal(done, false);
+    assert.equal(lines.at(-1).step, step);
+    assert.equal(lines.at(-1).why, why);
+    assert.doesNotMatch(log.join(), /private/);
+  }
+});
+
+test('does not hide why the connector gave no answer', async () => {
+  const ask = () => async () => {
+    throw new ConnectorError('Model limit reached', '18:00Z');
+  };
+  const { lines } = await draft({}, { ask });
+  assert.equal(lines.at(-1).why, 'Model limit reached, back at 18:00Z');
+});
+
+test('does not exit with 0, or write to standard output, when a draft fails', () => {
+  const result = spawnSync(process.execPath, ['src/main.ts', '--draft'], { env: {}, encoding: 'utf8' });
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, '');
+  const { seconds, ...line } = JSON.parse(result.stderr);
+  assert.equal(typeof seconds, 'number');
+  assert.deepEqual(line, { step: 'settings', outcome: 'error', why: 'read MORNING_SIGNAL_CONFIG failed' });
+});

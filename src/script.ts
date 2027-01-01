@@ -87,6 +87,10 @@ export function cleanOpening(text: string, opener: string): string {
   return script.startsWith(opener) ? script : `${opener} ${script}`.trimEnd();
 }
 
+export function countWords(text: string) {
+  return text.match(/\S+/g)?.length ?? 0;
+}
+
 const minimumWords = 500;
 const toolCall = /<\s*(?:tool_calls|function_calls)\s*>|<\s*invoke\s+name\s*=/i;
 
@@ -104,7 +108,7 @@ export async function writeScript(ask: Ask, prompt: string, day: EpisodeDay, new
     }
 
     const text = typeof answer === 'string' ? answer : '';
-    const words = text.match(/\S+/g)?.length ?? 0;
+    const words = countWords(text);
     const failure = toolCall.test(text)
       ? 'written-out tool call'
       : words < minimumWords

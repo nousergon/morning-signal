@@ -8,6 +8,9 @@ import {
 } from '@aws-sdk/client-s3';
 import { fromTemporaryCredentials } from '@aws-sdk/credential-providers';
 
+/** Its text holds only the action, the key, and the error's code and status. */
+export class BucketError extends Error {}
+
 export function connect(region: string, role?: string) {
   if (!role) return new S3Client({ region });
   const credentials = fromTemporaryCredentials({ params: { RoleArn: role }, clientConfig: { region } });
@@ -25,7 +28,7 @@ function missing(error: unknown) {
 function failure(step: string, key: string, error: unknown) {
   const code = error instanceof Error && /^[A-Za-z][A-Za-z0-9_]*$/.test(error.name) ? error.name : 'Unknown';
   const status = error instanceof S3ServiceException ? error.$metadata.httpStatusCode : undefined;
-  return new Error(`${step} ${key}: ${code}${status ? ` (HTTP ${status})` : ''}`);
+  return new BucketError(`${step} ${key}: ${code}${status ? ` (HTTP ${status})` : ''}`);
 }
 
 function bytes(size: number | undefined) {
