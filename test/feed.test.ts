@@ -10,10 +10,22 @@ const { settings, episodes, now } = input;
 test('keeps the Python feed including GUIDs, field order and enclosure attributes', () => {
   const parser = new XMLParser({ preserveOrder: true, ignoreAttributes: false, parseTagValue: false });
   const expected = readFileSync(new URL('./answers/feed-expected.xml', import.meta.url), 'utf8');
-  const silent = { name: '2028-03-06', size: 0, episode: { date: '2028-03-06' } };
-  const made = feed(settings, [...episodes, silent], now);
+  const made = feed(settings, episodes, now);
   assert.deepEqual(parser.parse(made, true), parser.parse(expected, true));
   assert.deepEqual(lost(expected, made, settings.feed_max_episodes), []);
+});
+
+test('a newer episode without audio takes no place in the feed', () => {
+  const silent = { name: '2028-03-06', size: 0, episode: { date: '2028-03-06' } };
+  assert.equal(feed(settings, [...episodes, silent], now), feed(settings, episodes, now));
+});
+
+test('uses Python defaults for optional podcast settings and the configured TTS speed', () => {
+  const { base_url, feed_max_episodes, speed, podcast } = settings;
+  const minimal = { title: podcast.title, description: podcast.description };
+  const made = feed({ base_url, feed_max_episodes, podcast: minimal, tts: { speed } }, episodes, now);
+  const defaults = { ...podcast, author: '', subcategory: '' };
+  assert.equal(made, feed({ ...settings, podcast: defaults }, episodes, now));
 });
 
 function item(script: string) {
@@ -51,10 +63,22 @@ test('equivalent XML character references do not change a GUID', () => {
   assert.deepEqual(lost(rss('<![CDATA[a&#0;b]]>'), rss('a&amp;#0;b'), 2), []);
 });
 
+test('a change to the exact GUID text cannot be hidden by whitespace trimming', () => {
+  assert.deepEqual(lost(rss('a '), rss('a'), 2), ['a ']);
+  assert.deepEqual(lost(rss('a&#32;'), rss('a '), 2), []);
+  assert.deepEqual(lost(rss('a'), '<rss><channel>\n  </channel></rss>', 2), ['a']);
+});
+
 test('invalid XML references cannot disappear or turn into a matching GUID', () => {
   for (const id of ['a&#0;b', 'a&#xD800;b', 'a&#x110000;b', 'a&nbsp;b']) {
     assert.throws(() => lost(rss(id), rss('ab'), 2), /Cannot read RSS feed/);
   }
+});
+
+test('a bare ampersand in an enclosure URL makes the live feed unreadable', () => {
+  const live = rss('a').replace('</item>', '<enclosure url="a.mp3?x=1&y=2"/></item>');
+  assert.throws(() => lost(live, rss('a'), 2), /Cannot read RSS feed/);
+  assert.deepEqual(lost(live.replace('&', '&amp;'), rss('a'), 2), []);
 });
 
 test('reports even the oldest missing GUID when the new feed is short', () => {
@@ -75,6 +99,9 @@ test('unreadable live XML or a missing GUID cannot pass as an empty feed', () =>
     '',
     '<rss><channel>',
     '<html/>',
+    rss('a\0b'),
+    rss('&#32;'),
+    rss('<![CDATA[ ]]>'),
     '<rss><channel><item/></channel></rss>',
     '<rss><channel/><item><guid>old</guid></item></rss>',
     '<rss><channel/></rss><extra/>',

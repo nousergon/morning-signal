@@ -1,22 +1,9 @@
 import { basename } from 'node:path';
 import { XMLParser } from 'fast-xml-parser';
+import type { settings as readSettings } from './settings.ts';
 
-type Settings = {
-  base_url: string;
-  feed_max_episodes: number;
-  speed: number;
-  podcast: {
-    title: string;
-    description: string;
-    author: string;
-    email: string;
-    language: string;
-    category: string;
-    subcategory: string;
-    explicit: boolean;
-    artwork: string;
-  };
-};
+type Settings = Pick<ReturnType<typeof readSettings>, 'base_url' | 'feed_max_episodes' | 'podcast'> &
+  ({ speed: number } | { tts: { speed: number } });
 
 type Entry = {
   name: string;
@@ -60,9 +47,11 @@ function duration(script: string, speed: number): string {
 }
 
 export function feed(settings: Settings, episodes: readonly Entry[], now: Date | string): string {
-  const { podcast, base_url, speed, feed_max_episodes } = settings;
+  const { podcast, base_url, feed_max_episodes } = settings;
+  const speed = 'speed' in settings ? settings.speed : settings.tts.speed;
+  const { title, description, author = '', email, language = 'en-us', category = 'Business', subcategory } = podcast;
   const base = base_url.replace(/\/+$/, '');
-  const artwork = xml(`${base}/${podcast.artwork}`);
+  const artwork = xml(`${base}/${podcast.artwork ?? 'artwork.jpg'}`);
   const items = episodes
     .filter(({ episode }) => episode.audio_file)
     .sort((a, b) => (a.name < b.name ? 1 : a.name > b.name ? -1 : 0))
@@ -87,13 +76,12 @@ export function feed(settings: Settings, episodes: readonly Entry[], now: Date |
       </item>`;
     });
 
-  const { title, description, author, email, category, subcategory } = podcast;
   return `<?xml version="1.0" encoding="utf-8"?>
 <rss xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" version="2.0">
   <channel>
     <title>${xml(title)}</title>
     <description>${xml(description)}</description>
-    <language>${xml(podcast.language)}</language>
+    <language>${xml(language)}</language>
     <link>${xml(base_url)}</link>
     <generator>Morning Signal</generator>
     <lastBuildDate>${utc(new Date(now))}</lastBuildDate>
@@ -113,6 +101,7 @@ export function feed(settings: Settings, episodes: readonly Entry[], now: Date |
 
 const parser = new XMLParser({
   parseTagValue: false,
+  trimValues: false,
   htmlEntities: true, // Decode numeric character references in GUIDs.
   ignoreDeclaration: true,
   ignorePiTags: true,
@@ -123,29 +112,32 @@ const parser = new XMLParser({
   },
 });
 
-// fast-xml-parser silently drops some invalid references, which can merge distinct GUIDs.
+// XML 1.0 allows the same characters in literal text and numeric references.
+const invalidCharacter = /[^\t\n\r\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/u;
+
+// fast-xml-parser accepts bare ampersands in attributes and drops some invalid references.
 function checkReferences(text: string): void {
-  const references = /<!\[CDATA\[[\s\S]*?\]\]>|<!--[\s\S]*?-->|<\?[\s\S]*?\?>|&([^;<&\s]*);/gu;
-  for (const [, name] of text.matchAll(references)) {
+  const references = /<!\[CDATA\[[\s\S]*?\]\]>|<!--[\s\S]*?-->|<\?[\s\S]*?\?>|&([^;<&\s]*);|&/gu;
+  for (const [match, name] of text.matchAll(references)) {
+    if (match === '&') throw new Error();
     if (name === undefined || /^(amp|lt|gt|quot|apos)$/.test(name)) continue;
     if (!/^#(?:\d+|x[\da-fA-F]+)$/.test(name)) throw new Error();
     const point = Number(`0${name.slice(1)}`);
-    if (!/^[\t\n\r\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]$/u.test(String.fromCodePoint(point))) {
-      throw new Error();
-    }
+    if (invalidCharacter.test(String.fromCodePoint(point))) throw new Error();
   }
 }
 
 function guids(text: string): string[] {
   try {
+    if (invalidCharacter.test(text)) throw new Error();
     checkReferences(text);
     const document = parser.parse(text, true);
     if (Object.keys(document).length !== 1) throw new Error();
     const channel = document.rss.channel;
-    if (channel === '') return [];
+    if (typeof channel === 'string' && !channel.trim()) return [];
     if (typeof channel !== 'object' || Array.isArray(channel)) throw new Error();
     return (channel.item ?? []).map(({ guid }: { guid: unknown }) => {
-      if (typeof guid !== 'string' || !guid) throw new Error();
+      if (typeof guid !== 'string' || !guid.trim()) throw new Error();
       return guid;
     });
   } catch {
