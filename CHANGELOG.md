@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.2] - 2027-01-01
+
+### Added
+
+- Episodes can use a named router model through `krepis-agent`. A valid `schedule/model.json` in the podcast bucket overrides the configured model. An unreadable choice triggers an alert and leaves the configured model in use. A rejected draft gets one retry on the same model.
+
 ## [0.4.1] - 2026-12-28
 
 ### Fixed

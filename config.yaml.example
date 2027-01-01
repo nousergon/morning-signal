@@ -77,6 +77,12 @@ schedule:
 # When omitted, falls back to the legacy anthropic + claude_model pair below —
 # behavior-identical for pre-migration configs.
 #
+# To use a model from the router list, install krepis-agent on PATH and
+# configure access on the host. Enable news_context for grounding. This
+# provider does not search or use fallback_llm. A podcast bucket object
+# schedule/model.json containing {"model": "another-model"} takes precedence.
+# llm: '{"provider": "krepis-agent", "model": "model-name"}'
+#
 # Grounding depends on the transport:
 #   - anthropic / openrouter — server-side web_search (native tool or
 #     openrouter:web_search). Coverage guards + forced-search recovery apply
