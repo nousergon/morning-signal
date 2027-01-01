@@ -4,7 +4,7 @@ import { XMLParser } from 'fast-xml-parser';
 import { publishTrial } from '../src/publish.ts';
 import input from './answers/feed-input.json' with { type: 'json' };
 
-const { settings } = input;
+const settings = { ...input.settings, s3_bucket: 'harbour' };
 const episode = {
   date: '2028-03-05',
   edition: 'am',
@@ -117,8 +117,9 @@ for (const completed of [0, 1, 2, 3]) {
 test('a second run beside the first one is refused before it can pay for anything or write', async () => {
   const store = memory();
   await publishTrial(store, settings, episode, async () => {
+    const other = { ...settings, base_url: `${settings.base_url}/` };
     await assert.rejects(
-      publishTrial(store, settings, episode, async () => assert.fail()),
+      publishTrial(store, other, tomorrow, async () => assert.fail()),
       /another run is at work/,
     );
     return { ...episode, mp3: sound };
@@ -156,15 +157,19 @@ for (const [key, damage, writes] of [
 }
 
 test('a published episode without its entry or recording stops the run instead of being made again', async () => {
-  for (const [key, message] of [
-    [record, /lose a published episode/],
-    [audio, /Missing or empty audio/],
+  for (const [gone, message] of [
+    [[record], /lose a published episode/],
+    [[audio], /Missing or empty audio/],
+    [[audio, rss], /Missing or empty audio/],
   ] as const) {
     for (const next of [episode, tomorrow]) {
       const store = memory();
       await publish(store, settings, episode, sound);
-      store.objects.delete(key);
-      await assert.rejects(publish(store, settings, next, sound), message);
+      for (const key of gone) store.objects.delete(key);
+      await assert.rejects(
+        publishTrial(store, settings, next, async () => assert.fail()),
+        message,
+      );
       assert.deepEqual(store.writes, [audio, record, rss]);
     }
   }
