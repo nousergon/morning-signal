@@ -169,7 +169,7 @@ export async function run(
 
     const store = await outside('open bucket', () => trial.bucket(config.s3_region, config.s3_bucket));
     const made = await publishTrial(store, config, { date: today.day, edition: 'am' }, async () => {
-      const key = trial.voiceKey;
+      const key = trial.voiceKey?.trim();
       if (!key) throw new SettingsError(voiceVariable); // Before a model is asked, so it costs nothing.
       const script = await writeToday(config, today);
       whole.words = countWords(script);

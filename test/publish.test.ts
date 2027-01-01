@@ -232,6 +232,7 @@ test('damaged archive data names the key without exposing contents or replacing 
     'private',
     '{}',
     String(store.objects.get(record)).replace('trial-2028-03-05', 'trial-2028-03-04'),
+    String(store.objects.get(record)).replace('.mp3', '-private.mp3'),
   ]) {
     store.objects.set(record, bad);
     await assert.rejects(publish(store, settings, tomorrow, sound), { message: `Invalid episode in ${record}` });

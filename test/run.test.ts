@@ -243,10 +243,12 @@ test('a second trial of a day does not pay for model and voice again, but repair
 
 test('a trial without a voice key does not ask the model, and is not taken for a made one', async () => {
   const { trial, objects } = trialParts();
-  const keyless = await draft({}, {}, { ...trial, voiceKey: undefined });
-  assert.deepEqual([keyless.done, keyless.asked.length], [false, 0]);
-  const why = 'invalid setting: MORNING_SIGNAL_GOOGLE_KEY';
-  assert.deepEqual(keyless.lines.at(-1), { step: 'trial', outcome: 'error', seconds: 0, why });
+  for (const voiceKey of [undefined, '', ' ']) {
+    const { done, asked, lines } = await draft({}, {}, { ...trial, voiceKey });
+    assert.deepEqual([done, asked.length], [false, 0]);
+    const why = 'invalid setting: MORNING_SIGNAL_GOOGLE_KEY';
+    assert.deepEqual(lines.at(-1), { step: 'trial', outcome: 'error', seconds: 0, why });
+  }
   assert.equal((await draft({}, {}, trial)).done, true);
   assert.equal(objects.has(feedKey), true);
 });
