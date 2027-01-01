@@ -186,6 +186,7 @@ function trialParts() {
   const objects = new Map<string, string>();
   const folders: string[] = [];
   const trial: Trial = {
+    voiceKey: 'name',
     bucket: () => ({
       read: async (key) => objects.get(key),
       write: async (key, body) => void objects.set(key, Buffer.from(body).toString()),
@@ -222,24 +223,26 @@ test('a second trial of a day does not pay for model and voice again, but repair
   await draft({}, {}, trial);
   const before = new Map(objects);
   const old = (before.get(feedKey) ?? '').replace(/<item>.*<\/item>/s, '');
-  for (const damage of [() => {}, () => objects.delete(feedKey), () => objects.set(feedKey, old)]) {
-    damage();
-    const { done, asked, lines } = await draft({}, {}, trial);
+  const stale = (before.get(feedKey) ?? '').replace('length="14"', 'length="13"');
+  for (const text of [before.get(feedKey), undefined, old, stale]) {
+    if (text === undefined) objects.delete(feedKey);
+    else objects.set(feedKey, text);
+    const { done, asked, lines } = await draft({}, {}, { ...trial, voiceKey: undefined });
     assert.deepEqual([done, asked.length, folders.length], [true, 0, 1]);
     assert.deepEqual(lines.at(-1), { step: 'trial', outcome: 'ok', seconds: 0, why: 'made already' });
     assert.deepEqual(objects, before);
   }
 });
 
-test('a trial that stopped before its sound and its entry were stored is not taken for a made one', async () => {
-  for (const key of ['trial/2028-03-07-am.json', 'episodes/trial-2028-03-07-am.mp3']) {
-    const { trial, objects } = trialParts();
-    await draft({}, {}, trial);
-    const before = new Map(objects);
-    objects.delete(key);
-    assert.equal((await draft({}, {}, trial)).asked.length, 1);
-    assert.deepEqual(new Map([...objects].sort()), new Map([...before].sort()));
-  }
+test('a trial that stopped before its entry, or has no voice key, is not taken for a made one', async () => {
+  const { trial, objects } = trialParts();
+  objects.set('episodes/trial-2028-03-07-am.mp3', 'an unfinished trial');
+  const keyless = await draft({}, {}, { ...trial, voiceKey: undefined });
+  assert.deepEqual([keyless.done, keyless.asked.length], [false, 0]);
+  const why = 'trial feed: invalid setting: MORNING_SIGNAL_GOOGLE_KEY';
+  assert.deepEqual(keyless.lines.at(-1), { step: 'trial', outcome: 'error', seconds: 0, why });
+  assert.equal((await draft({}, {}, trial)).done, true);
+  assert.equal(objects.get('episodes/trial-2028-03-07-am.mp3'), sound);
 });
 
 test('a failed voice does not change the feed, leave its folder or log a secret', async () => {
@@ -262,10 +265,4 @@ test('a failed voice does not change the feed, leave its folder or log a secret'
     ]);
     assert.doesNotMatch(log.join(), /private/);
   }
-});
-
-test('a trial without the name of its voice key does not reach the model', () => {
-  const result = spawnSync(process.execPath, ['src/main.ts', '--trial'], { env: {}, encoding: 'utf8' });
-  assert.equal(result.status, 1);
-  assert.match(result.stderr, /^\{"step":"trial","outcome":"error","why":"no MORNING_SIGNAL_GOOGLE_KEY"\}\n$/);
 });

@@ -7,7 +7,7 @@ import { BucketError, type bucket } from './bucket.ts';
 import { episodeDay } from './day.ts';
 import { finishTrial, publishTrial } from './publish.ts';
 import { countWords, news, writeScript } from './script.ts';
-import { configVariable, SettingsError, settings } from './settings.ts';
+import { configVariable, SettingsError, settings, voiceVariable } from './settings.ts';
 import { VoiceError } from './voice.ts';
 
 type Store = Pick<ReturnType<typeof bucket>, 'read'>;
@@ -29,7 +29,8 @@ type Settings = ReturnType<typeof settings>;
  */
 export type Trial = {
   bucket: (region: string, name: string) => ReturnType<typeof bucket>;
-  speak: (script: string, file: string, config: Settings) => Promise<number>;
+  voiceKey: string | undefined;
+  speak: (script: string, file: string, config: Settings, key: string) => Promise<number>;
 };
 
 type Line = {
@@ -79,11 +80,11 @@ async function readJson(open: (name: string) => Store, name: string, key: string
   }
 }
 
-async function makeSound(speak: Trial['speak'], script: string, config: Settings) {
+async function makeSound(speak: (file: string) => Promise<number>) {
   const folder = await outside('temporary folder', () => mkdtemp(join(tmpdir(), 'morning-signal-')));
   try {
     const file = join(folder, 'episode.mp3');
-    const count = await outside('voice', () => speak(script, file, config));
+    const count = await outside('voice', () => speak(file));
     return { count, sound: await outside('read sound', () => readFile(file)) };
   } finally {
     await outside('remove temporary folder', () => rm(folder, { recursive: true, force: true }));
@@ -131,15 +132,19 @@ export async function run(
     });
 
     const episode = { date: today.day, edition: 'am' } as const;
-    const store =
+    const made =
       trial &&
       (await step('trial feed', async (line) => {
         const store = await outside('open bucket', () => trial.bucket(config.s3_region, config.s3_bucket));
-        if (!(await outside('read or write feed', () => finishTrial(store, config, episode)))) return store;
-        line.why = whole.why = 'made already';
-        return undefined;
+        if (await finishTrial(store, config, episode)) {
+          line.why = whole.why = 'made already';
+          return undefined;
+        }
+        const key = trial.voiceKey;
+        if (!key) throw new SettingsError(voiceVariable); // Before a model is asked, so it costs nothing.
+        return { store, key };
       }));
-    if (trial && !store) return true;
+    if (trial && !made) return true;
 
     const { open, digest } = await step('news', async (line) => {
       const open = await outside('connect', () => parts.buckets(config.s3_region));
@@ -176,17 +181,17 @@ export async function run(
       if (!trial) await outside('print', () => parts.print(script));
       return script;
     });
-    if (!trial || !store) return true;
+    if (!trial || !made) return true;
 
     const sound = await step('voice', async (line) => {
-      const { count, sound } = await makeSound(trial.speak, script, config);
+      const { count, sound } = await makeSound((file) => trial.speak(script, file, config, made.key));
       line.parts = count;
       line.bytes = whole.bytes = sound.length;
       return sound;
     });
     await step('publish', async (line) => {
       const generated_at = parts.clock().toISOString();
-      await publishTrial(store, config, { ...episode, generated_at, title: null, script }, sound);
+      await publishTrial(made.store, config, { ...episode, generated_at, title: null, script }, sound);
       line.bytes = sound.length;
     });
     return true;

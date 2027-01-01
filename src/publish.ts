@@ -58,25 +58,28 @@ function trialFeed(settings: Parameters<typeof feed>[0], items: readonly Item[],
   return feed({ ...settings, podcast, feed_max_episodes: limit }, entries, new Date(built));
 }
 
+function refuseLoss(previous: string | undefined, settings: Parameters<typeof feed>[0], items: readonly Item[]) {
+  // Against the entire archive, so that even a one-item feed can rotate.
+  if (previous !== undefined && lost(previous, trialFeed(settings, items, items.length), Infinity).length) {
+    throw new Error('Trial feed would lose a published episode');
+  }
+}
+
 /**
- * Whether the day's trial is made already. Its entry is written after its sound, so with both of them only the feed can
- * lack it: then it is written from the archive, and a published recording is never made again.
+ * Whether the day's trial is made already. An entry is written only after its sound was stored whole, so with an entry
+ * only the feed can be behind, and is written from the archive. Without one the day is not in the feed either.
  */
 export async function finishTrial(store: Store, settings: Parameters<typeof feed>[0], day: Day) {
-  const items = await archived(store);
-  const own = items.find(({ key, size }) => key === files(day).key && size);
-  if (!own) return false;
   const previous = await store.read(feedKey);
-  if (previous !== undefined) {
-    if (!lost(trialFeed(settings, [own]), previous, Infinity).length) return true;
-    if (lost(previous, trialFeed(settings, items, items.length), Infinity).length) {
-      throw new Error('Trial feed would lose a published episode');
-    }
-  }
-  await store.write(feedKey, trialFeed(settings, items), 'application/rss+xml');
+  const items = await archived(store);
+  refuseLoss(previous, settings, items);
+  if (!items.some(({ key }) => key === files(day).key)) return false;
+  const xml = trialFeed(settings, items);
+  if (previous !== xml) await store.write(feedKey, xml, 'application/rss+xml');
   return true;
 }
 
+/** Publishes a day that has no entry yet. What is published is never replaced. */
 export async function publishTrial(
   store: Store,
   settings: Parameters<typeof feed>[0],
@@ -97,26 +100,21 @@ export async function publishTrial(
     const previous = await store.read(feedKey);
     const saved = await archived(store);
     const own = saved.find(({ key }) => key === archiveKey);
-    if (preview && own && Date.parse(own.episode.generated_at) > Date.parse(current.generated_at)) {
-      throw new Error(`Stale episode for ${archiveKey}`);
-    }
+    if (preview && own) throw new Error(`Made already: ${archiveKey}`);
     if (!preview && own && own.text !== body) throw new Error(`Unexpected episode in ${archiveKey}`);
     if (!preview && own && own.size !== mp3.length) throw new Error('Trial audio verification failed');
-    const items: Item[] = preview ? [...saved.filter((item) => item !== own), replacement] : saved;
+    const items: Item[] = preview ? [...saved, replacement] : saved;
 
     const xml = trialFeed(settings, items);
     if (lost(expected, xml, settings.feed_max_episodes).length) throw new Error('Trial feed omits episode');
-    if (previous !== undefined) {
-      // Check against the entire archive so even a one-item feed can rotate.
-      const all = trialFeed(settings, items, items.length);
-      if (lost(previous, all, Infinity).length) throw new Error('Trial feed would lose a published episode');
-    }
+    refuseLoss(previous, settings, items);
     return { xml, previous };
   }
 
-  // Check the proposed revision before replacing any part of a published episode.
+  // Check the proposed feed before writing anything.
   await makeFeed(true);
   await store.write(audioKey, mp3, 'audio/mpeg');
+  if ((await store.size(audioKey)) !== mp3.length) throw new Error('Trial audio verification failed');
   await store.write(archiveKey, body, 'application/json');
   const { xml } = await makeFeed(false);
   await store.write(feedKey, xml, 'application/rss+xml');

@@ -7,7 +7,7 @@ import { access, bucket, connect } from './bucket.ts';
 import { episodeDay } from './day.ts';
 import { googleToken } from './google.ts';
 import { run, type Trial } from './run.ts';
-import { configVariable, SettingsError, settings } from './settings.ts';
+import { configVariable, SettingsError, settings, voiceVariable } from './settings.ts';
 import { speak } from './voice.ts';
 
 function readFile(path = '') {
@@ -35,20 +35,12 @@ function dryRun() {
   }
 }
 
-const voiceKey = 'MORNING_SIGNAL_GOOGLE_KEY';
-
-function failed(why: string) {
-  console.error(JSON.stringify({ step: 'trial', outcome: 'error', why }));
-  return false;
-}
-
 async function trial() {
   const role = process.env.MORNING_SIGNAL_RUNNER_ROLE_ARN;
-  const key = process.env[voiceKey];
-  if (!key) return failed(`no ${voiceKey}`); // Known before a model is asked, so it costs nothing.
   const parts: Trial = {
     bucket: (region, name) => bucket(connect(region, role), name),
-    speak: (script, file, { s3_region, tts }) =>
+    voiceKey: process.env[voiceVariable],
+    speak: (script, file, { s3_region, tts }, key) =>
       speak(script, file, {
         languageCode: tts.google_language,
         name: tts.google_voice,
@@ -61,7 +53,9 @@ async function trial() {
   } catch (error) {
     // A run itself never throws, so this is the lock's.
     const taken = error instanceof Error && 'code' in error && error.code === 'EADDRINUSE';
-    return failed(taken ? 'another trial is running' : 'cannot take the lock');
+    const why = taken ? 'another trial is running' : 'cannot take the lock';
+    console.error(JSON.stringify({ step: 'trial', outcome: 'error', why }));
+    return false;
   }
 }
 
