@@ -11,10 +11,14 @@ import { fromTemporaryCredentials } from '@aws-sdk/credential-providers';
 /** Its text holds only the action, the key, and the error's code and status. */
 export class BucketError extends Error {}
 
+/** What every AWS client of this program is made with: the region, and the role when there is one. */
+export function access(region: string, role?: string) {
+  if (!role) return { region };
+  return { region, credentials: fromTemporaryCredentials({ params: { RoleArn: role }, clientConfig: { region } }) };
+}
+
 export function connect(region: string, role?: string) {
-  if (!role) return new S3Client({ region });
-  const credentials = fromTemporaryCredentials({ params: { RoleArn: role }, clientConfig: { region } });
-  return new S3Client({ region, credentials });
+  return new S3Client(access(region, role));
 }
 
 function missing(error: unknown) {
