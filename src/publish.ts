@@ -65,6 +65,11 @@ function refuseLoss(previous: string | undefined, settings: Parameters<typeof fe
   }
 }
 
+function refuseOmission(made: string, settings: Parameters<typeof feed>[0], own: Item) {
+  const gone = lost(trialFeed(settings, [own]), made, settings.feed_max_episodes);
+  if (gone.length) throw new Error('Trial feed omits episode');
+}
+
 /**
  * Whether the day's trial is made already. An entry is written only after its sound was stored whole, so with an entry
  * only the feed can be behind, and is written from the archive. Without one the day is not in the feed either.
@@ -73,8 +78,10 @@ export async function finishTrial(store: Store, settings: Parameters<typeof feed
   const previous = await store.read(feedKey);
   const items = await archived(store);
   refuseLoss(previous, settings, items);
-  if (!items.some(({ key }) => key === files(day).key)) return false;
+  const own = items.find(({ key }) => key === files(day).key);
+  if (!own) return false;
   const xml = trialFeed(settings, items);
+  refuseOmission(xml, settings, own);
   if (previous !== xml) await store.write(feedKey, xml, 'application/rss+xml');
   return true;
 }
@@ -93,7 +100,6 @@ export async function publishTrial(
   const audioKey = `episodes/${audio_file}`;
 
   const replacement = { name, episode: current, size: mp3.length };
-  const expected = trialFeed(settings, [replacement]);
   const body = JSON.stringify(current);
 
   async function makeFeed(preview: boolean) {
@@ -106,7 +112,7 @@ export async function publishTrial(
     const items: Item[] = preview ? [...saved, replacement] : saved;
 
     const xml = trialFeed(settings, items);
-    if (lost(expected, xml, settings.feed_max_episodes).length) throw new Error('Trial feed omits episode');
+    refuseOmission(xml, settings, replacement);
     refuseLoss(previous, settings, items);
     return { xml, previous };
   }

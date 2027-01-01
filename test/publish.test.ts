@@ -273,7 +273,10 @@ test('a one-item feed can rotate when the previous episode is still archived', a
 test('an episode outside the feed limit cannot pass verification', async () => {
   const store = memory();
   await publishTrial(store, settings, tomorrow, sound);
-  await assert.rejects(publishTrial(store, { ...settings, feed_max_episodes: 1 }, episode, sound), /omits episode/);
+  const limited = { ...settings, feed_max_episodes: 1 };
+  await assert.rejects(publishTrial(store, limited, episode, sound), /omits episode/);
+  await publishTrial(store, settings, episode, sound);
+  await assert.rejects(finishTrial(store, limited, episode), /omits episode/);
 });
 
 for (const key of [rss, audio]) {
