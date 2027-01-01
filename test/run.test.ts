@@ -109,6 +109,7 @@ test("does not log the secret in an outside part's error", async () => {
   for (const [changes, step, why] of [
     [{ readFile: fail }, 'settings', 'read MORNING_SIGNAL_CONFIG failed'],
     [{ buckets: fail }, 'news', 'connect failed'],
+    [{ buckets: () => fail }, 'news', 'open bucket failed'],
     [{ buckets: () => () => ({ read: fail }) }, 'news', 'read failed'],
     [{ ask: () => async () => fail() }, 'script', 'writeScript: ask failed'],
     [{ print: fail }, 'script', 'print failed'],
@@ -121,12 +122,48 @@ test("does not log the secret in an outside part's error", async () => {
   }
 });
 
-test('does not hide why the connector gave no answer', async () => {
-  const ask = () => async () => {
-    throw new ConnectorError('Model limit reached', '18:00Z');
+test("does not log the connector's own text, or hide when it is back", async () => {
+  for (const [resetsAt, why] of [
+    ['2028-03-07T10:00:00+01:00', 'no answer from the connector, back at 2028-03-07T09:00:00.000Z'],
+    ['private', 'no answer from the connector'],
+    [undefined, 'no answer from the connector'],
+  ]) {
+    const ask = () => async () => {
+      throw new ConnectorError('private', resetsAt);
+    };
+    const { done, log, lines } = await draft({}, { ask });
+    assert.equal(done, false);
+    assert.equal(lines.at(-1).why, why);
+    assert.doesNotMatch(log.join(), /private/);
+  }
+});
+
+test('does not log a secret that stands where a key of the settings should', async () => {
+  for (const [changed, why] of [
+    [{ private: 1 }, 'invalid setting: unknown key'],
+    [{ tts: { ...config.tts, private: 1 } }, 'invalid setting: tts.unknown key'],
+    [{ prompts: { weekday: 'private', weekend: ' ' } }, 'invalid setting: prompts.weekend'],
+  ] as const) {
+    const { done, lines } = await draft({}, { readFile: () => stringify({ ...config, ...changed }) });
+    assert.equal(done, false);
+    assert.deepEqual(lines, [{ step: 'settings', outcome: 'error', seconds: 0, why }]);
+  }
+});
+
+test("does not log the secret in the error of opening the podcast's bucket", async () => {
+  const buckets = () => (name: string) => {
+    if (name === 'show') throw new Error('private');
+    return { read: async () => JSON.stringify(digest) };
   };
-  const { lines } = await draft({}, { ask });
-  assert.equal(lines.at(-1).why, 'Model limit reached, back at 18:00Z');
+  const { done, lines } = await draft({}, { buckets });
+  assert.equal(done, true);
+  assert.deepEqual(lines[3], {
+    step: 'model',
+    outcome: 'warning',
+    seconds: 0,
+    why: 'open bucket failed',
+    model: 'from-settings',
+  });
 });
 
 test('does not exit with 0, or write to standard output, when a draft fails', () => {

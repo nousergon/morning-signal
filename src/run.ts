@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { type askModel, modelName } from './ask.ts';
+import { type askModel, ConnectorError, modelName } from './ask.ts';
 import { BucketError, type bucket } from './bucket.ts';
 import { episodeDay } from './day.ts';
 import { countWords, news, writeScript } from './script.ts';
@@ -30,14 +30,22 @@ async function outside<T>(what: string, call: () => T | Promise<T>): Promise<T> 
   }
 }
 
+// What the connector says is another service's text. Only a real time is taken from it, and written anew.
+function connectorReason({ resetsAt }: ConnectorError) {
+  const time = z.iso.datetime({ offset: true }).safeParse(resetsAt);
+  return `no answer from the connector${time.success ? `, back at ${new Date(time.data).toISOString()}` : ''}`;
+}
+
 // This program's own errors are all named Error. The text of any other, such as a SyntaxError, can quote input.
 function reason(error: unknown) {
   if (!(error instanceof Error)) return 'unknown';
-  if (error instanceof SettingsError) return `invalid setting: ${error.message}`;
+  if (error instanceof SettingsError) return `invalid setting: ${error.known}`;
+  if (error instanceof ConnectorError) return connectorReason(error);
   return error.name === 'Error' ? error.message : error.name;
 }
 
-async function readJson(store: Store, key: string): Promise<unknown> {
+async function readJson(open: (name: string) => Store, name: string, key: string): Promise<unknown> {
+  const store = await outside('open bucket', () => open(name));
   const text = await outside('read', () => store.read(key));
   if (text === undefined) return undefined;
   try {
@@ -70,15 +78,15 @@ export async function run(parts: Parts, options: { settings: string | undefined 
       settings(await outside(`read ${configVariable}`, () => parts.readFile(options.settings))),
     );
 
-    const today = await step('day', (line) => {
-      const day = episodeDay(parts.clock());
+    const today = await step('day', async (line) => {
+      const day = episodeDay(await outside('clock', parts.clock));
       line.day = day.day;
       return day;
     });
 
     const { open, digest } = await step('news', async (line) => {
       const open = await outside('connect', () => parts.buckets(config.s3_region));
-      const input = await readJson(open(config.news_context.s3_bucket), config.news_context.s3_key);
+      const input = await readJson(open, config.news_context.s3_bucket, config.news_context.s3_key);
       if (input === undefined) throw new Error('news: no digest in the bucket');
       const digest = news(input, today);
       line.words = countWords(digest);
@@ -88,7 +96,7 @@ export async function run(parts: Parts, options: { settings: string | undefined 
     const model = await step('model', async (line) => {
       let name = config.llm.model;
       try {
-        const choice = await readJson(open(config.s3_bucket), 'schedule/model.json');
+        const choice = await readJson(open, config.s3_bucket, 'schedule/model.json');
         if (choice !== undefined) {
           const parsed = choiceSchema.safeParse(choice);
           if (!parsed.success) throw new Error('model.json: no valid model name');
