@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { ConnectorError } from '../src/ask.ts';
 import { episodeDay } from '../src/day.ts';
 import { cleanOpening, message, news, writeScript } from '../src/script.ts';
 import openings from './answers/opening.json' with { type: 'json' };
@@ -150,5 +151,14 @@ test('surfaces an adapter rejection without leaking the upstream error or retryi
     throw new Error('Private upstream response');
   });
   await assert.rejects(writeScript(ask, 'System prompt', tuesday, sampleNews), { message: 'writeScript: ask failed' });
+  assert.equal(ask.mock.callCount(), 1);
+});
+
+test('preserves the connector failure without asking again', async () => {
+  const failure = new ConnectorError('limit reached', '2028-03-07T09:00:00Z');
+  const ask = test.mock.fn(async () => {
+    throw failure;
+  });
+  await assert.rejects(writeScript(ask, 'System prompt', tuesday, sampleNews), (error) => error === failure);
   assert.equal(ask.mock.callCount(), 1);
 });

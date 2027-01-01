@@ -1,0 +1,100 @@
+import { parseDocument } from 'yaml';
+import { z } from 'zod';
+
+const text = z.string().regex(/\S/);
+const ignored = z.unknown().optional();
+
+// Keys used only by the Python reader in morning_signal/config.py.
+const pythonOnly = {
+  root: {
+    s3_prefix: ignored,
+    fallback_llm: ignored,
+    max_tokens: ignored,
+    web_search_max_uses: ignored,
+    min_grounding_citations: ignored,
+    min_script_words: ignored,
+    required_search_topics: z
+      .array(
+        z.strictObject({
+          name: ignored,
+          keywords: ignored,
+          min_matches: ignored,
+          editions: ignored,
+        }),
+      )
+      .optional(),
+    required_search_topics_fatal: ignored,
+    required_search_topics_recover: ignored,
+    skip_dates: ignored,
+    schedule: z.strictObject({ enabled: ignored, s3_bucket: ignored, s3_key: ignored }).nullish(),
+    notifications: z.strictObject({ enabled: ignored, telegram_message_thread_id: ignored }).nullish(),
+  },
+  tts: { engine: ignored, polly_voice: ignored, polly_engine: ignored, google_max_sentence_chars: ignored },
+  news_context: { enabled: ignored, required: ignored },
+} satisfies Record<string, z.ZodRawShape>;
+
+function shared<T extends z.ZodRawShape>(shape: T, extra: object) {
+  return z.strictObject({ ...extra, ...shape }).transform((value) => {
+    for (const key of Object.keys(extra)) Reflect.deleteProperty(value, key);
+    return value;
+  });
+}
+
+const llm = z
+  .string()
+  .transform((value, ctx) => {
+    try {
+      return JSON.parse(value) as unknown;
+    } catch {
+      ctx.addIssue({ code: 'custom', message: 'Invalid JSON' });
+      return z.NEVER;
+    }
+  })
+  .pipe(z.strictObject({ provider: z.literal('krepis-agent'), model: text }));
+
+const schema = shared(
+  {
+    s3_bucket: text,
+    s3_region: text,
+    base_url: z.httpUrl(),
+    podcast: z.strictObject({
+      title: text,
+      description: text,
+      author: z.string().optional(),
+      email: z.string().optional(),
+      language: z.string().optional(),
+      category: z.string().optional(),
+      subcategory: z.string().optional(),
+      explicit: z.boolean().optional(),
+      artwork: z.string().optional(),
+    }),
+    tts: shared({ google_voice: text, google_language: text, speed: z.number().positive() }, pythonOnly.tts),
+    feed_max_episodes: z.int().positive(),
+    news_context: shared({ s3_bucket: text, s3_key: text }, pythonOnly.news_context),
+    prompts: z.strictObject({ weekday: text, weekend: text }),
+    llm,
+  },
+  pythonOnly.root,
+);
+
+export const configVariable = 'MORNING_SIGNAL_CONFIG';
+export class SettingsError extends Error {}
+
+export function settings(source: string) {
+  let input: unknown;
+  try {
+    const document = parseDocument(source, { stringKeys: true });
+    if (!document.errors.length && !document.warnings.length) input = document.toJS();
+  } catch {
+    throw new SettingsError(configVariable);
+  }
+
+  const result = schema.safeParse(input);
+  if (result.success) return result.data;
+
+  const issues = result.error.issues;
+  const issue = issues.find((entry) => entry.code === 'unrecognized_keys') ?? issues[0];
+  const path = [...(issue?.path ?? [])];
+  if (issue?.code === 'unrecognized_keys') path.push(issue.keys.join(', '));
+  throw new SettingsError(path.join('.') || configVariable);
+}

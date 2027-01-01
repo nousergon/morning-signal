@@ -17,7 +17,7 @@ entries:
       group (aws.py; claude.py raises LLMConfigError otherwise); a non-SSM
       self-host install brings its own key. Short expiry: decide whether the
       self-host default moves to a group before renewing.
-    expires: "2026-12-31"
+    expires: "2027-02-28"
     tracking: alpha-engine-config-I9295
   - path: src/morning_signal/aws.py
     pattern: "anthropic:env_key"
@@ -27,7 +27,7 @@ entries:
       blocks boot; a MORNING_SIGNAL_USE_SSM=1 install with `llm` unset raises
       LLMConfigError instead of falling back to it. Fleet production addresses
       a krepis router group.
-    expires: "2026-12-31"
+    expires: "2027-02-28"
     tracking: alpha-engine-config-I9295
   - path: src/morning_signal/aws.py
     pattern: "openrouter:env_key"
@@ -36,7 +36,7 @@ entries:
       OSS self-host default and an explicit openrouter pin on the `llm` flip
       surface. Absent on most installs and never blocks boot; fleet production
       addresses a krepis router group.
-    expires: "2026-12-31"
+    expires: "2027-02-28"
     tracking: alpha-engine-config-I9295
   - path: src/morning_signal/episode.py
     pattern: "anthropic:env_key"

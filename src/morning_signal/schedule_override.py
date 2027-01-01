@@ -78,6 +78,7 @@ import re
 from datetime import datetime, timezone
 
 from morning_signal import aws as _aws
+from morning_signal import connector
 
 log = logging.getLogger("morning-signal")
 
@@ -221,15 +222,50 @@ def _alert_schedule_failure(config: dict, edition: str, msg: str) -> None:
         f"for today it did NOT air. Check the schedule manifest and the "
         f"console schedule page."
     )
+    _send_failure_alert(config, edition, message)
+
+
+def _send_failure_alert(config: dict, edition: str, message: str) -> None:
     try:
         from morning_signal.watchdog import send_alert
 
         send_alert(config, edition, message)
-    except Exception:  # noqa: BLE001 — alerting must never block the episode
-        log.warning(
-            "schedule: failure alert could not be sent (episode continues)",
-            exc_info=True,
+    except Exception as exc:  # noqa: BLE001 — alerting must never block the episode
+        log.warning("schedule: failure alert could not be sent (%s)", type(exc).__name__)
+
+
+def _read_json(config: dict, bucket: str, key: str) -> object:
+    s3 = _aws._aws_client("s3", region_name=config.get("s3_region"))
+    resp = s3.get_object(Bucket=bucket, Key=key)
+    return json.loads(resp["Body"].read().decode("utf-8"))
+
+
+def _missing_key(exc: Exception) -> bool:
+    from botocore.exceptions import ClientError
+
+    return (
+        isinstance(exc, ClientError)
+        and exc.response.get("Error", {}).get("Code") == "NoSuchKey"
+    )
+
+
+def load_model_override(config: dict, edition: str) -> str | None:
+    """The connector's model choice is independent of the content schedule."""
+    try:
+        doc = _read_json(config, config["s3_bucket"], "schedule/model.json")
+        if not isinstance(doc, dict) or not connector.valid_model(doc.get("model")):
+            raise ValueError
+        return doc["model"]
+    except Exception as exc:  # noqa: BLE001 — keep the configured model
+        if _missing_key(exc):
+            return None
+        message = (
+            f"Model override could not be read for the {edition} edition "
+            f"({type(exc).__name__}). Using the configured model."
         )
+        log.warning(message)
+        _send_failure_alert(config, edition, message)
+        return None
 
 
 def _normalize_entry(entry: dict) -> dict:
@@ -300,16 +336,9 @@ def load_schedule_override(
     key = sched_cfg.get("s3_key") or DEFAULT_S3_KEY
 
     try:
-        s3 = _aws._aws_client("s3", region_name=config.get("s3_region"))
-        resp = s3.get_object(Bucket=bucket, Key=key)
-        manifest = json.loads(resp["Body"].read().decode("utf-8"))
+        manifest = _read_json(config, bucket, key)
     except Exception as e:  # noqa: BLE001 — posture decided below
-        from botocore.exceptions import ClientError
-
-        if (
-            isinstance(e, ClientError)
-            and e.response.get("Error", {}).get("Code") == "NoSuchKey"
-        ):
+        if _missing_key(e):
             log.info(
                 f"schedule: no manifest at s3://{bucket}/{key} "
                 f"(unseeded schedule) — regular programming"

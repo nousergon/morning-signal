@@ -82,7 +82,9 @@ Never commit: credentials or where they are kept; account ids, bucket or role na
 
 | File | What it owns |
 |---|---|
-| `src/main.ts` | The program: options, and the exit status |
+| `src/main.ts` | The program options, dry run and exit status |
+| `src/settings.ts` | Checks the shared YAML file and selects the TypeScript settings |
+| `test/settings.test.ts` | Tests the shared settings and dry run |
 | `src/day.ts` | The Seattle episode date, edition, filename, and opener |
 | `src/market-holidays.json` | Days on which New York doesn't trade |
 | `src/script.ts` | Formats the news digest and model request, then checks and cleans the answer |

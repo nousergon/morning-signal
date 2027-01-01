@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ConnectorError } from './ask.ts';
 import type { EpisodeDay } from './day.ts';
 
 const friendlyDate = new Intl.DateTimeFormat('en-US', { dateStyle: 'full', timeZone: 'UTC' });
@@ -97,7 +98,8 @@ export async function writeScript(ask: Ask, prompt: string, day: EpisodeDay, new
     let answer: unknown;
     try {
       answer = await ask(prompt, user);
-    } catch {
+    } catch (error) {
+      if (error instanceof ConnectorError) throw error;
       throw new Error('writeScript: ask failed');
     }
 
