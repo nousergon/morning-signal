@@ -12,6 +12,7 @@ const episode = {
   title: null,
   script: 'Boats in the harbour.',
 } as const;
+const tomorrow = { ...episode, date: '2028-03-06', generated_at: '2028-03-06T14:00:00Z', title: 'New boats' };
 const sound = Uint8Array.of(1, 2, 3);
 const audio = 'episodes/trial-2028-03-05-am.mp3';
 const record = 'trial/2028-03-05-am.json';
@@ -73,6 +74,9 @@ test('publishes only the trial audio, plain archive names and playable feed, in 
 for (const completed of [1, 2, 3]) {
   test(`retry after ${completed} writes replaces the same episode without duplicating it`, async () => {
     const store = memory();
+    await publishTrial(store, settings, episode, sound);
+    const original = new Map(store.objects);
+    store.writes.length = 0;
     const first = publishTrial(
       {
         ...store,
@@ -82,16 +86,27 @@ for (const completed of [1, 2, 3]) {
         },
       },
       settings,
-      episode,
+      tomorrow,
       sound,
     );
-    if (completed < 3) await assert.rejects(first, /stopped/);
-    else await first;
+    if (completed < 3) {
+      await assert.rejects(first, /stopped/);
+      assert.equal(store.objects.get(rss), original.get(rss));
+      for (const item of store.channel().item) {
+        const key = new URL(item.enclosure['@_url']).pathname.slice(1);
+        assert.ok(await store.size(key));
+      }
+    } else await first;
 
-    await publishTrial(store, settings, { ...episode, script: 'Revised.' }, Uint8Array.of(4));
-    assert.deepEqual(store.writes.slice(completed), [audio, record, rss]);
+    await publishTrial(store, settings, { ...tomorrow, script: 'Revised.' }, Uint8Array.of(4));
+    const keys = ['episodes/trial-2028-03-06-am.mp3', 'trial/2028-03-06-am.json', rss];
+    assert.deepEqual(store.writes, [...keys.slice(0, completed), ...keys]);
+    for (const key of [audio, record]) assert.deepEqual(store.objects.get(key), original.get(key));
     const items = store.channel().item;
-    assert.equal(items.length, 1);
+    assert.deepEqual(
+      items.map((item: { guid: string }) => item.guid),
+      [`${settings.base_url}/${keys[0]}`, `${settings.base_url}/${audio}`],
+    );
     assert.equal(items[0].description, 'Revised.');
     assert.equal(items[0].enclosure['@_length'], '1');
   });
@@ -104,17 +119,87 @@ test('overlapping retries leave a single item for the same episode', async () =>
   assert.equal(store.objects.size, 3);
 });
 
-const tomorrow = { ...episode, date: '2028-03-06', generated_at: '2028-03-06T14:00:00Z', title: 'New boats' };
-
-test('the next day retains the earlier episode with its own audio length', async () => {
+test('overlapping days include both stored episodes with their own audio lengths', async () => {
   const store = memory();
-  await publishTrial(store, settings, episode, sound);
-  await publishTrial(store, settings, tomorrow, Uint8Array.of(1));
+  await Promise.all([
+    publishTrial(store, settings, episode, sound),
+    publishTrial(store, settings, tomorrow, Uint8Array.of(1)),
+  ]);
   const [latest, previous] = store.channel().item;
   assert.equal(latest.title, tomorrow.title);
+  assert.equal(latest.enclosure['@_length'], '1');
   assert.equal(previous.guid, `${settings.base_url}/${audio}`);
   assert.equal(previous.enclosure['@_length'], '3');
 });
+
+test('a delayed feed write cannot remove a day published while the write was in flight', async () => {
+  const store = memory();
+  let delayed = true;
+  await publishTrial(
+    {
+      ...store,
+      async write(...args) {
+        if (args[0] === rss && delayed) {
+          delayed = false;
+          await publishTrial(store, settings, tomorrow, Uint8Array.of(4));
+        }
+        await store.write(...args);
+      },
+    },
+    settings,
+    episode,
+    sound,
+  );
+  const items = store.channel().item;
+  assert.equal(items.length, 2);
+  assert.equal(items[0].title, tomorrow.title);
+  assert.equal(items[1].guid, `${settings.base_url}/${audio}`);
+});
+
+test('a shorter recording stops publication before the feed changes', async () => {
+  const store = memory();
+  await assert.rejects(
+    publishTrial(
+      {
+        ...store,
+        async write(...args) {
+          await store.write(...args);
+          if (args[0] === audio) store.objects.set(audio, sound.slice(1));
+        },
+      },
+      settings,
+      episode,
+      sound,
+    ),
+    /audio verification failed/,
+  );
+  assert.deepEqual(store.writes, [audio, record]);
+});
+
+for (const script of [null, 'Earlier version.']) {
+  test(`a ${script ? 'stale' : 'damaged'} archive write stops publication before the feed changes`, async () => {
+    const store = memory();
+    await assert.rejects(
+      publishTrial(
+        {
+          ...store,
+          async write(...args) {
+            await store.write(...args);
+            if (args[0] === record) {
+              const saved = JSON.parse(String(args[1]));
+              store.objects.set(record, JSON.stringify({ ...saved, script }));
+            }
+          },
+        },
+        settings,
+        episode,
+        sound,
+      ),
+      { message: `${script ? 'Unexpected' : 'Invalid'} episode in ${record}` },
+    );
+    assert.deepEqual(store.writes, [audio, record]);
+  });
+}
 
 test('damaged archive data names the key without exposing contents or replacing the feed', async () => {
   const store = memory();
@@ -129,6 +214,15 @@ test('damaged archive data names the key without exposing contents or replacing 
     await assert.rejects(publishTrial(store, settings, tomorrow, sound), { message: `Invalid episode in ${record}` });
     assert.equal(store.objects.get(rss), original);
   }
+});
+
+test('an older same-day retry cannot replace a newer recording and script', async () => {
+  const store = memory();
+  await publishTrial(store, settings, { ...episode, generated_at: '2028-03-05T07:30:00-07:00' }, sound);
+  await assert.rejects(publishTrial(store, settings, { ...episode, script: 'Older version.' }, Uint8Array.of(4)), {
+    message: `Stale episode for ${record}`,
+  });
+  assert.deepEqual(store.writes, [audio, record, rss]);
 });
 
 test('a same-day retry reports a damaged record before overwriting it', async () => {

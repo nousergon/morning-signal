@@ -46,33 +46,57 @@ export async function publishTrial(
   const current = { ...parsed.data, script_file, audio_file };
   const audioKey = `episodes/${audio_file}`;
 
-  // Validate the replacement feed before overwriting any part of a published episode.
-  const replacement = { name, episode: current, size: mp3.length };
-  const episodes = [replacement];
-  for (const { key } of await store.list(archive)) {
-    const item = readEntry(key, await store.read(key));
-    if (key === archiveKey) continue;
-    const size = await store.size(`episodes/${item.episode.audio_file}`);
-    if (!size) throw new Error(`Missing or empty audio for ${key}`);
-    episodes.push({ ...item, size });
-  }
-
   const podcast = { ...settings.podcast, title: `${settings.podcast.title} (trial)` };
   const trial = { ...settings, podcast };
-  const xml = feed(trial, episodes, current.generated_at);
+  const replacement = { name, episode: current, size: mp3.length };
   const expected = feed(trial, [replacement], current.generated_at);
-  if (lost(expected, xml, settings.feed_max_episodes).length) throw new Error('Trial feed omits episode');
-  const previous = await store.read(feedKey);
-  if (previous !== undefined) {
-    // Check against the entire archive so even a one-item feed can rotate.
-    const all = feed({ ...trial, feed_max_episodes: episodes.length }, episodes, current.generated_at);
-    if (lost(previous, all, Infinity).length) throw new Error('Trial feed would lose a published episode');
+  const body = JSON.stringify(current);
+  const generated = Date.parse(current.generated_at);
+
+  async function makeFeed(preview: boolean) {
+    const previous = await store.read(feedKey);
+    const episodes = preview ? [replacement] : [];
+    let built = generated;
+    for (const { key } of await store.list(archive)) {
+      const text = await store.read(key);
+      const item = readEntry(key, text);
+      const saved = Date.parse(item.episode.generated_at);
+      if (key === archiveKey) {
+        if (preview) {
+          if (saved > generated) throw new Error(`Stale episode for ${key}`);
+          continue;
+        }
+        if (text !== body) throw new Error(`Unexpected episode in ${key}`);
+      }
+      const size = await store.size(`episodes/${item.episode.audio_file}`);
+      if (key === archiveKey && size !== mp3.length) throw new Error('Trial audio verification failed');
+      if (!size) throw new Error(`Missing or empty audio for ${key}`);
+      built = Math.max(built, saved);
+      episodes.push({ ...item, size });
+    }
+
+    const xml = feed(trial, episodes, new Date(built));
+    if (lost(expected, xml, settings.feed_max_episodes).length) throw new Error('Trial feed omits episode');
+    if (previous !== undefined) {
+      // Check against the entire archive so even a one-item feed can rotate.
+      const all = feed({ ...trial, feed_max_episodes: episodes.length }, episodes, new Date(built));
+      if (lost(previous, all, Infinity).length) throw new Error('Trial feed would lose a published episode');
+    }
+    return { xml, previous };
   }
 
+  // Check the proposed revision before replacing any part of a published episode.
+  await makeFeed(true);
   await store.write(audioKey, mp3, 'audio/mpeg');
-  await store.write(archiveKey, JSON.stringify(current), 'application/json');
+  await store.write(archiveKey, body, 'application/json');
+  const { xml } = await makeFeed(false);
   await store.write(feedKey, xml, 'application/rss+xml');
 
-  if ((await store.read(feedKey)) !== xml) throw new Error('Trial feed verification failed');
-  if ((await store.size(audioKey)) !== mp3.length) throw new Error('Trial audio verification failed');
+  // A delayed write can overtake another day's feed. Repair only our own stale output.
+  let latest = await makeFeed(false);
+  if (latest.previous === xml && latest.xml !== xml) {
+    await store.write(feedKey, latest.xml, 'application/rss+xml');
+    latest = await makeFeed(false);
+  }
+  if (latest.previous !== latest.xml) throw new Error('Trial feed verification failed');
 }
