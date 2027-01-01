@@ -60,17 +60,20 @@ function trialFeed(settings: Parameters<typeof feed>[0], items: readonly Item[],
 
 /**
  * Whether the day's trial is made already. Its entry is written after its sound, so with both of them only the feed can
- * be missing or old: then it is written from the archive, and a published recording is never made again.
+ * lack it: then it is written from the archive, and a published recording is never made again.
  */
 export async function finishTrial(store: Store, settings: Parameters<typeof feed>[0], day: Day) {
   const items = await archived(store);
-  if (!items.some(({ key, size }) => key === files(day).key && size)) return false;
-  const xml = trialFeed(settings, items);
+  const own = items.find(({ key, size }) => key === files(day).key && size);
+  if (!own) return false;
   const previous = await store.read(feedKey);
-  if (previous !== undefined && lost(previous, trialFeed(settings, items, items.length), Infinity).length) {
-    throw new Error('Trial feed would lose a published episode');
+  if (previous !== undefined) {
+    if (!lost(trialFeed(settings, [own]), previous, Infinity).length) return true;
+    if (lost(previous, trialFeed(settings, items, items.length), Infinity).length) {
+      throw new Error('Trial feed would lose a published episode');
+    }
   }
-  if (previous !== xml) await store.write(feedKey, xml, 'application/rss+xml');
+  await store.write(feedKey, trialFeed(settings, items), 'application/rss+xml');
   return true;
 }
 

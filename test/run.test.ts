@@ -221,7 +221,7 @@ test('a second trial of a day does not pay for model and voice again, but repair
   const { trial, objects, folders } = trialParts();
   await draft({}, {}, trial);
   const before = new Map(objects);
-  const old = (before.get(feedKey) ?? '').replace('Boats', 'Ships');
+  const old = (before.get(feedKey) ?? '').replace(/<item>.*<\/item>/s, '');
   for (const damage of [() => {}, () => objects.delete(feedKey), () => objects.set(feedKey, old)]) {
     damage();
     const { done, asked, lines } = await draft({}, {}, trial);
