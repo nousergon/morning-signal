@@ -7,6 +7,7 @@ import { feed, lost } from './feed.ts';
 type Store = ReturnType<typeof bucket>;
 type Settings = Parameters<typeof feed>[0];
 const archive = 'trial/';
+const ownKey = /^trial\/\d{4}-\d\d-\d\d-[ap]m\.json$/;
 const feedKey = 'episodes/trial-feed.xml';
 
 const fields = z.object({
@@ -35,8 +36,9 @@ function readEntry(key: string, text: string | undefined) {
   try {
     const episode = entry.parse(JSON.parse(text ?? ''));
     const { name, key: expectedKey, script_file } = files(episode);
-    const own = episode.script_file === script_file && episode.audio_file.startsWith(`trial-${name}-`);
-    if (key !== expectedKey || !own) throw new Error();
+    const ownAudio = new RegExp(`^trial-${name}-[0-9a-f]{16}\\.mp3$`);
+    if (key !== expectedKey || episode.script_file !== script_file || !ownAudio.test(episode.audio_file))
+      throw new Error();
     return { name, episode };
   } catch {
     throw new Error(`Invalid episode in ${key}`);
@@ -46,6 +48,8 @@ function readEntry(key: string, text: string | undefined) {
 async function archived(store: Store) {
   const items = [];
   for (const { key } of await store.list(archive)) {
+    // Errors name the keys of this archive. What else someone put there is named nowhere.
+    if (!ownKey.test(key)) throw new Error(`Unknown file in ${archive}`);
     const item = readEntry(key, await store.read(key));
     const { audio_file, audio_bytes: size } = item.episode;
     if ((await store.size(`episodes/${audio_file}`)) !== size) throw new Error(`Missing or damaged audio for ${key}`);
