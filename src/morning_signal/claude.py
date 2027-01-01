@@ -1,4 +1,4 @@
-"""Script generation via a web-search-grounded LLM call.
+"""Script generation via the krepis connector or a grounded LLM call.
 
 Runs through the krepis provider-agnostic adapter (``krepis.llm.LLMClient``).
 Phase A of the fleet-wide provider migration (2026-07-03): generation stays on
@@ -24,7 +24,9 @@ import logging
 import os
 import re
 import sys
+import tempfile
 from datetime import datetime, timezone
+from pathlib import Path
 
 from krepis.llm import GroundedResult, LLMClient, SearchOptions
 from krepis.llm_capture import capture_llm_call
@@ -32,6 +34,7 @@ from krepis.llm_config import LLMConfigError, ModelSpec, parse_model_spec
 from krepis.trading_calendar import is_trading_day
 
 from morning_signal import config as _config
+from morning_signal import connector
 from morning_signal.aws import _aws_client
 from morning_signal.config import load_prompt
 from morning_signal.cost_telemetry import record_result_cost
@@ -39,6 +42,7 @@ from morning_signal.news_context import load_news_context
 from morning_signal.schedule_override import (
     derived_topic_guard,
     format_schedule_directive,
+    load_model_override,
     load_schedule_override,
     record_applied,
 )
@@ -75,11 +79,21 @@ _TOOL_CALL_HALLUCINATION_RE = re.compile(
 )
 
 
+def _check_tool_call(text: str, spec: ModelSpec, edition_label: str, friendly_date: str) -> None:
+    if _TOOL_CALL_HALLUCINATION_RE.search(text):
+        raise RuntimeError(
+            f"{edition_label} edition for {friendly_date}: "
+            f"provider={spec.provider!r} model={spec.model!r} emitted an "
+            f"unexecuted tool call instead of script content ({len(text)} chars) "
+            f"— refusing to publish"
+        )
+
+
 def _enforce_min_script_words(
     text: str,
     config: dict,
     *,
-    llm_client: LLMClient,
+    spec: ModelSpec,
     effective_edition: str,
     edition_label: str,
     friendly_date: str,
@@ -100,8 +114,8 @@ def _enforce_min_script_words(
     if floor and words < floor:
         raise RuntimeError(
             f"{edition_label} edition for {friendly_date}: "
-            f"provider={llm_client.spec.provider!r} model="
-            f"{llm_client.spec.model!r} produced a {words}-word script "
+            f"provider={spec.provider!r} model="
+            f"{spec.model!r} produced a {words}-word script "
             f"({len(text)} chars), below the {floor}-word floor "
             f"(min_script_words) — refusing to publish"
         )
@@ -875,15 +889,16 @@ def _alert_fallback_exhausted(
         f"proxy on the dashboard box; this will keep firing, with no "
         f"episode, until one of them is healthy again."
     )
+    _send_episode_failure(config, edition, message)
+
+
+def _send_episode_failure(config: dict, edition: str, message: str) -> None:
     try:
         from morning_signal.watchdog import send_alert
 
         send_alert(config, edition, message)
-    except Exception:  # noqa: BLE001 — alerting must never mask the raise
-        log.warning(
-            "FAIL-CLOSED alert failed to send (no episode either way)",
-            exc_info=True,
-        )
+    except Exception as exc:  # noqa: BLE001 — alerting must never mask the raise
+        log.warning("FAIL-CLOSED alert failed to send (%s)", type(exc).__name__)
 
 
 def is_non_trading_day(date_str: str) -> bool:
@@ -1266,6 +1281,35 @@ def build_episode_request(
     }
 
 
+def _attempt_connector(
+    spec: ModelSpec, config: dict, req: dict, friendly_date: str,
+) -> tuple[str, dict]:
+    """Retry a rejected draft once. A failed call is final."""
+    label = req["edition_label"]
+    for attempt in range(2):
+        text = connector.ask(spec.model, req["prompt_text"], req["user_content"])
+        try:
+            _check_tool_call(text, spec, label, friendly_date)
+            script = _scrub_preamble(text.strip(), req["opener"])
+            if not script:
+                raise RuntimeError("Model returned no text content")
+            _enforce_min_script_words(
+                script, config, spec=spec, effective_edition=req["effective_edition"],
+                edition_label=label, friendly_date=friendly_date,
+            )
+        except RuntimeError:
+            if attempt:
+                raise
+            log.warning("Rejected connector draft; retrying the same model")
+        else:
+            break
+    return script, {
+        "provider": spec.provider,
+        "model": spec.model,
+        "script_chars": len(script),
+    }
+
+
 def _attempt_episode(
     llm_client: LLMClient,
     config: dict,
@@ -1310,31 +1354,14 @@ def _attempt_episode(
         force_search=force_search,
     )
 
-    # Backstop against tool-call hallucination (see
-    # _TOOL_CALL_HALLUCINATION_RE): a model instructed toward web_search but
-    # given no tool can emit raw `<tool_calls>`/`<invoke name=...>` XML as
-    # its entire response. This is unconditional (not just on the
-    # non-grounded path below) — the content-grounding checks that would
-    # normally catch a hollow script are themselves SKIPPED when
-    # _news_context_grounded, which is exactly the condition under which
-    # this failure mode occurs. Treated as a hard-abort of THIS attempt,
-    # same as the content-grounding/required-topics raises below: it
-    # triggers generate_script's fallback tier rather than airing garbage.
-    if _TOOL_CALL_HALLUCINATION_RE.search(result.text):
-        raise RuntimeError(
-            f"{edition_label} edition for {friendly_date}: "
-            f"provider={llm_client.spec.provider!r} model="
-            f"{llm_client.spec.model!r} emitted an unexecuted tool call "
-            f"instead of script content ({len(result.text)} chars): "
-            f"{result.text[:200]!r} — refusing to publish"
-        )
+    _check_tool_call(result.text, llm_client.spec, edition_label, friendly_date)
 
     # Length floor (alpha-engine-config-I11831): runs here, before the
     # grounding guards and the recovery pass, so a near-empty draft goes straight
     # to the fallback tier instead of burning a recovery call. Re-checked below
     # if the recovery pass replaces the draft.
     _enforce_min_script_words(
-        result.text, config, llm_client=llm_client,
+        result.text, config, spec=llm_client.spec,
         effective_edition=effective_edition, edition_label=edition_label,
         friendly_date=friendly_date,
     )
@@ -1516,7 +1543,7 @@ def _attempt_episode(
     # The recovery pass may have swapped in a different draft; the floor applies
     # to whatever is about to be returned.
     _enforce_min_script_words(
-        result.text, config, llm_client=llm_client,
+        result.text, config, spec=llm_client.spec,
         effective_edition=effective_edition, edition_label=edition_label,
         friendly_date=friendly_date,
     )
@@ -1574,15 +1601,17 @@ def _record_llm_decision(
     path = _config.EPISODES_DIR / filename
     try:
         _config.EPISODES_DIR.mkdir(parents=True, exist_ok=True)
-        path.write_text(body)
+        # A concurrent run or interruption must never leave partial JSON.
+        with tempfile.TemporaryDirectory(dir=path.parent) as staging:
+            staged = Path(staging) / filename
+            staged.write_text(body)
+            staged.replace(path)
         log.info(
             f"LLM decision: {used_spec.provider}:{used_spec.model} "
             f"(fell_back={fell_back}) -> {path.name}"
         )
-    except Exception:  # noqa: BLE001 — never block publish over a log write
-        log.warning(
-            "Failed to write LLM decision log (non-fatal)", exc_info=True
-        )
+    except Exception as exc:  # noqa: BLE001 — never block publish over a log write
+        log.warning("Failed to write LLM decision log (%s)", type(exc).__name__)
 
     bucket = config.get("s3_bucket")
     if not bucket:
@@ -1598,11 +1627,8 @@ def _record_llm_decision(
         log.info(
             f"LLM decision synced to s3://{bucket}/{LLM_DECISION_S3_PREFIX}{filename}"
         )
-    except Exception:  # noqa: BLE001 — never block publish over a sync failure
-        log.warning(
-            "Failed to sync LLM decision log to S3 (non-fatal, local copy "
-            "still intact)", exc_info=True,
-        )
+    except Exception as exc:  # noqa: BLE001 — never block publish over a sync failure
+        log.warning("Failed to sync LLM decision log to S3 (%s)", type(exc).__name__)
 
 
 def generate_script(
@@ -1611,7 +1637,8 @@ def generate_script(
     edition: str,
     schedule_entry: dict | None | object = _LOAD_SCHEDULE,
 ) -> str:
-    """Call Claude with web search to generate the podcast script.
+    """Generate the podcast script. The connector uses one named model
+    and the digest, without search or a fallback group.
 
     ``schedule_entry``: the normalized per-date schedule entry from
     ``schedule_override.load_schedule_override``. ``episode.main`` loads
@@ -1714,13 +1741,29 @@ def generate_script(
     # (§5.3) via `_alert_fallback_exhausted` below, instead of publishing on
     # a route this repo chose. A total compelled-path loss means no episode
     # — that is the correct, intended outcome of this change, not a gap.
+    use_connector = primary_spec.provider == connector.PROVIDER
     fallback_eligible = (
-        primary_spec.provider != "anthropic"
+        not use_connector
+        and primary_spec.provider != "anthropic"
         and not os.environ.get(LLM_ENV_VAR)
     )
 
     primary_failed_exc: Exception | None = None
-    if unresolvable_exc is not None:
+    if use_connector:
+        model = load_model_override(config, edition) or primary_spec.model
+        primary_spec = ModelSpec(connector.PROVIDER, model)
+        try:
+            script, outcome = _attempt_connector(primary_spec, config, req, friendly_date)
+        except RuntimeError as exc:
+            name = model if connector.valid_model(model) else "(invalid model)"
+            message = (
+                f"🚨 morning-signal {edition_label} edition for {friendly_date}: "
+                f"NO EPISODE — {connector.PROVIDER} model={name}: {exc}"
+            )
+            log.error(message)
+            _send_episode_failure(config, edition, message)
+            raise
+    elif unresolvable_exc is not None:
         script, outcome = "", None
         primary_failed_exc = unresolvable_exc
     else:
@@ -1806,13 +1849,11 @@ def generate_script(
         log.error("Model returned no text content.")
         sys.exit(1)
 
-    script = _scrub_preamble(script, opener)
+    if not use_connector:
+        script = _scrub_preamble(script, opener)
 
     if not script.startswith(opener):
-        log.warning(
-            f"Response did not begin with canonical opener; prepending. "
-            f"First 80 chars were: {script[:80]!r}"
-        )
+        log.warning("Response did not begin with canonical opener; prepending.")
         script = f"{opener} {script}"
 
     word_count = len(script.split())
@@ -1901,10 +1942,7 @@ def _scrub_preamble(script: str, opener: str) -> str:
     head_window = script[:800]
     idx = head_window.find(opener)
     if idx > 0:
-        log.warning(
-            f"Scrubbing {idx} chars of preamble before opener: "
-            f"{script[:idx][:160]!r}"
-        )
+        log.warning("Scrubbing %d chars of preamble before opener", idx)
         return script[idx:].lstrip()
 
     paragraphs = script.split("\n\n")
@@ -1915,7 +1953,7 @@ def _scrub_preamble(script: str, opener: str) -> str:
             continue
         first_line = first.split("\n", 1)[0]
         if any(p.search(first_line) for p in _META_PREAMBLE_LINE_PATTERNS):
-            log.warning(f"Scrubbing meta-preamble paragraph: {first[:160]!r}")
+            log.warning("Scrubbing meta-preamble paragraph")
             paragraphs.pop(0)
             continue
         break
@@ -1924,8 +1962,7 @@ def _scrub_preamble(script: str, opener: str) -> str:
     if not scrubbed:
         log.warning(
             "Scrub would empty script; returning original so the "
-            "opener-prepend fallback can rescue. Original: "
-            f"{script[:160]!r}"
+            "opener-prepend fallback can rescue."
         )
         return script
     return scrubbed
