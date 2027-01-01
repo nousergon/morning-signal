@@ -82,7 +82,9 @@ Never commit: credentials or where they are kept; account ids, bucket or role na
 
 | File | What it owns |
 |---|---|
-| `src/main.ts` | The program options, dry run and exit status |
+| `src/main.ts` | The program options, dry run, real outside parts and exit status |
+| `src/run.ts` | The order of the steps, the choice of model, and the log line of each step |
+| `test/run.test.ts` | Tests the run with buckets in memory and a false model |
 | `src/settings.ts` | Checks the shared YAML file and selects the TypeScript settings |
 | `test/settings.test.ts` | Tests the shared settings and dry run |
 | `src/day.ts` | The Seattle episode date, edition, filename, and opener |
