@@ -31,7 +31,7 @@ test('reads UTF-8 text and reports its byte length, including zero', async () =>
     const length = Buffer.byteLength(text);
     const store = storage(({ method, path }) => {
       assert.equal(path, '/test/feed.xml');
-      return response(200, method === 'GET' ? text : '', { 'content-length': String(length) });
+      return response(200, method === 'GET' ? text : '', { 'content-length': String(length), etag: '"v1"' });
     });
     assert.equal(await store.read('feed.xml'), text);
     assert.equal(await store.size('feed.xml'), length);
@@ -49,6 +49,23 @@ test('puts the complete audio with its content type at the requested key', async
   });
   await storage(put).write('episodes/2028-01-01.mp3', audio, 'audio/mpeg');
   assert.equal(put.mock.callCount(), 1);
+});
+
+test('a write for one version tells the bucket so, and names the refusal', async () => {
+  for (const [version, header, value] of [
+    ['"v1"', 'if-match', '"v1"'],
+    [null, 'if-none-match', '*'],
+  ] as const) {
+    const store = storage(({ headers }) => {
+      assert.equal(headers[header], value);
+      return response(412, '<Error><Code>PreconditionFailed</Code></Error>');
+    });
+    await assert.rejects(store.write('feed.xml', '<rss/>', 'application/xml', version), {
+      message: 'write feed.xml: PreconditionFailed (HTTP 412)',
+    });
+  }
+  const live = storage(() => response(200, '<rss/>', { etag: '"v1"' }));
+  assert.deepEqual(await live.current('feed.xml'), { text: '<rss/>', version: '"v1"' });
 });
 
 test('recognizes both a missing GET key and a bodyless HEAD 404', async () => {

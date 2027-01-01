@@ -43,23 +43,34 @@ function bytes(size: number | undefined) {
 export function bucket(client: S3Client, name: string) {
   return {
     async read(key: string) {
+      return (await this.current(key)).text;
+    },
+
+    /** The text with its version, for `write` to replace exactly that. No text, and version null: there is none. */
+    async current(key: string): Promise<{ text?: string; version: string | null }> {
       try {
-        const { Body, ContentLength, $metadata } = await client.send(new GetObjectCommand({ Bucket: name, Key: key }));
-        if (!Body) throw new Error();
+        const { Body, ContentLength, ETag, $metadata } = await client.send(
+          new GetObjectCommand({ Bucket: name, Key: key }),
+        );
+        if (!Body || !ETag) throw new Error();
         const data = await Body.transformToByteArray();
         if ($metadata.httpStatusCode !== 200 || (ContentLength !== undefined && data.length !== ContentLength)) {
           throw new RangeError();
         }
-        return new TextDecoder('utf-8', { fatal: true }).decode(data);
+        return { text: new TextDecoder('utf-8', { fatal: true }).decode(data), version: ETag };
       } catch (error) {
-        if (missing(error)) return undefined;
+        if (missing(error)) return { version: null };
         throw failure('read', key, error);
       }
     },
 
-    async write(key: string, body: string | Uint8Array, contentType: string) {
+    /** With a version, it writes only over that one, or, with null, only where there is nothing. However late it lands. */
+    async write(key: string, body: string | Uint8Array, contentType: string, version?: string | null) {
+      const only = version ? { IfMatch: version } : version === null ? { IfNoneMatch: '*' } : {};
       try {
-        await client.send(new PutObjectCommand({ Bucket: name, Key: key, Body: body, ContentType: contentType }));
+        await client.send(
+          new PutObjectCommand({ Bucket: name, Key: key, Body: body, ContentType: contentType, ...only }),
+        );
       } catch (error) {
         throw failure('write', key, error);
       }
