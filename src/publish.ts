@@ -1,8 +1,10 @@
 import { z } from 'zod';
+import { alone } from './alone.ts';
 import type { bucket } from './bucket.ts';
 import { feed, lost } from './feed.ts';
 
 type Store = ReturnType<typeof bucket>;
+type Settings = Parameters<typeof feed>[0];
 const archive = 'trial/';
 const feedKey = 'episodes/trial-feed.xml';
 
@@ -41,14 +43,14 @@ async function archived(store: Store) {
   for (const { key } of await store.list(archive)) {
     const text = await store.read(key);
     const item = readEntry(key, text);
-    items.push({ ...item, key, text, size: await store.size(`episodes/${item.episode.audio_file}`) });
+    items.push({ ...item, size: await store.size(`episodes/${item.episode.audio_file}`) });
   }
   return items;
 }
 
 type Item = Pick<Awaited<ReturnType<typeof archived>>[number], 'name' | 'episode' | 'size'>;
 
-function trialFeed(settings: Parameters<typeof feed>[0], items: readonly Item[], limit = settings.feed_max_episodes) {
+function trialFeed(settings: Settings, items: readonly Item[], limit = settings.feed_max_episodes) {
   const podcast = { ...settings.podcast, title: `${settings.podcast.title} (trial)` };
   const entries = items.map(({ name, episode, size }) => {
     if (!size) throw new Error(`Missing or empty audio for ${files(episode).key}`);
@@ -58,78 +60,69 @@ function trialFeed(settings: Parameters<typeof feed>[0], items: readonly Item[],
   return feed({ ...settings, podcast, feed_max_episodes: limit }, entries, new Date(built));
 }
 
-function refuseLoss(previous: string | undefined, settings: Parameters<typeof feed>[0], items: readonly Item[]) {
-  // Against the entire archive, so that even a one-item feed can rotate.
-  if (previous !== undefined && lost(previous, trialFeed(settings, items, items.length), Infinity).length) {
-    throw new Error('Trial feed would lose a published episode');
-  }
-}
-
-function refuseOmission(made: string, settings: Parameters<typeof feed>[0], own: Item) {
-  const gone = lost(trialFeed(settings, [own]), made, settings.feed_max_episodes);
-  if (gone.length) throw new Error('Trial feed omits episode');
-}
-
-/**
- * Whether the day's trial is made already. An entry is written only after its sound was stored whole, so with an entry
- * only the feed can be behind, and is written from the archive. Without one the day is not in the feed either.
- */
-export async function finishTrial(store: Store, settings: Parameters<typeof feed>[0], day: Day) {
-  const previous = await store.read(feedKey);
-  const items = await archived(store);
-  refuseLoss(previous, settings, items);
-  const own = items.find(({ key }) => key === files(day).key);
-  if (!own) return false;
+function feedWith(settings: Settings, own: Item, items: readonly Item[]) {
   const xml = trialFeed(settings, items);
-  refuseOmission(xml, settings, own);
-  if (previous !== xml) await store.write(feedKey, xml, 'application/rss+xml');
-  return true;
+  if (lost(trialFeed(settings, [own]), xml, settings.feed_max_episodes).length) {
+    throw new Error('Trial feed omits episode');
+  }
+  return xml;
 }
 
-/** Publishes a day that has no entry yet. What is published is never replaced. */
-export async function publishTrial(
+async function writeFeed(store: Store, xml: string) {
+  await store.write(feedKey, xml, 'application/rss+xml');
+  if ((await store.read(feedKey)) !== xml) throw new Error('Trial feed verification failed');
+}
+
+async function write(
   store: Store,
-  settings: Parameters<typeof feed>[0],
+  settings: Settings,
+  items: readonly Item[],
   episode: z.input<typeof fields>,
   mp3: Uint8Array,
 ) {
   const parsed = fields.safeParse(episode);
   if (!parsed.success || !mp3.length) throw new Error('Invalid trial episode or empty audio');
-  const { name, key: archiveKey, script_file, audio_file } = files(parsed.data);
+  const { name, key, script_file, audio_file } = files(parsed.data);
   const current = { ...parsed.data, script_file, audio_file };
-  const audioKey = `episodes/${audio_file}`;
-
-  const replacement = { name, episode: current, size: mp3.length };
+  const own = { name, episode: current, size: mp3.length };
+  const xml = feedWith(settings, own, [...items, own]); // Before anything is written.
   const body = JSON.stringify(current);
 
-  async function makeFeed(preview: boolean) {
+  await store.write(`episodes/${audio_file}`, mp3, 'audio/mpeg');
+  if ((await store.size(`episodes/${audio_file}`)) !== mp3.length) throw new Error('Trial audio verification failed');
+  await store.write(key, body, 'application/json');
+  if ((await store.read(key)) !== body) throw new Error(`Trial entry verification failed for ${key}`);
+  await writeFeed(store, xml);
+}
+
+/**
+ * Publishes the day's trial, once. Returns false, and doesn't call `make`, when the day is published already.
+ *
+ * Until it ends every other run on this machine is refused, so nobody pays twice or writes in between. An entry is
+ * written after its whole sound, and the feed after the entry. So with an entry only the feed can be behind, and is
+ * repaired here. What is published is never replaced: when an entry or a recording is gone, this throws before `make`.
+ */
+export async function publishTrial(
+  store: Store,
+  settings: Settings,
+  day: Day,
+  make: () => Promise<Omit<z.input<typeof fields>, keyof Day> & { mp3: Uint8Array }>,
+): Promise<boolean> {
+  return alone(`morning-signal-trial ${settings.base_url}`, async () => {
     const previous = await store.read(feedKey);
-    const saved = await archived(store);
-    const own = saved.find(({ key }) => key === archiveKey);
-    if (preview && own) throw new Error(`Made already: ${archiveKey}`);
-    if (!preview && own && own.text !== body) throw new Error(`Unexpected episode in ${archiveKey}`);
-    if (!preview && own && own.size !== mp3.length) throw new Error('Trial audio verification failed');
-    const items: Item[] = preview ? [...saved, replacement] : saved;
-
-    const xml = trialFeed(settings, items);
-    refuseOmission(xml, settings, replacement);
-    refuseLoss(previous, settings, items);
-    return { xml, previous };
-  }
-
-  // Check the proposed feed before writing anything.
-  await makeFeed(true);
-  await store.write(audioKey, mp3, 'audio/mpeg');
-  if ((await store.size(audioKey)) !== mp3.length) throw new Error('Trial audio verification failed');
-  await store.write(archiveKey, body, 'application/json');
-  const { xml } = await makeFeed(false);
-  await store.write(feedKey, xml, 'application/rss+xml');
-
-  // A delayed write can overtake another day's feed. Repair only our own stale output.
-  let latest = await makeFeed(false);
-  if (latest.previous === xml && latest.xml !== xml) {
-    await store.write(feedKey, latest.xml, 'application/rss+xml');
-    latest = await makeFeed(false);
-  }
-  if (latest.previous !== latest.xml) throw new Error('Trial feed verification failed');
+    const items = await archived(store);
+    // Against the entire archive, so that even a one-item feed can rotate.
+    if (previous !== undefined && lost(previous, trialFeed(settings, items, items.length), Infinity).length) {
+      throw new Error('Trial feed would lose a published episode');
+    }
+    const own = items.find(({ name }) => name === files(day).name);
+    if (own) {
+      const xml = feedWith(settings, own, items);
+      if (previous !== xml) await writeFeed(store, xml);
+      return false;
+    }
+    const { mp3, ...episode } = await make();
+    await write(store, settings, items, { ...episode, ...day }, mp3);
+    return true;
+  });
 }

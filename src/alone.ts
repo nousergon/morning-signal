@@ -7,7 +7,9 @@ import { createServer } from 'node:net';
  */
 export async function alone<T>(name: string, work: () => Promise<T>): Promise<T> {
   const server = createServer().listen(`\0${name}`);
-  await once(server, 'listening');
+  await once(server, 'listening').catch((error) => {
+    throw new Error(error.code === 'EADDRINUSE' ? 'another run is at work' : `no lock (${error.code})`);
+  });
   try {
     return await work();
   } finally {

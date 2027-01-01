@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { XMLParser } from 'fast-xml-parser';
-import { finishTrial, publishTrial } from '../src/publish.ts';
+import { publishTrial } from '../src/publish.ts';
 import input from './answers/feed-input.json' with { type: 'json' };
 
 const { settings } = input;
@@ -51,10 +51,21 @@ function memory() {
   };
 }
 
+type Episode = { date: string; edition: 'am'; generated_at: string; title: string | null; script: string };
+
+function publish(
+  store: ReturnType<typeof memory>,
+  to: typeof settings,
+  { date, edition, ...text }: Episode,
+  mp3: Uint8Array,
+) {
+  return publishTrial(store, to, { date, edition }, async () => ({ ...text, mp3 }));
+}
+
 test('publishes only the trial audio, plain archive names and playable feed, in order', async () => {
   const store = memory();
   store.objects.set('episodes/2028-03-05-am.mp3', sound);
-  await publishTrial(store, settings, episode, sound);
+  await publish(store, settings, episode, sound);
   assert.deepEqual(store.writes, [audio, record, rss]);
   assert.deepEqual([...store.types.values()], ['audio/mpeg', 'application/json', 'application/rss+xml']);
   assert.deepEqual(store.objects.get(audio), sound);
@@ -71,42 +82,27 @@ test('publishes only the trial audio, plain archive names and playable feed, in 
   assert.deepEqual(item.enclosure, { '@_url': item.guid, '@_length': '3', '@_type': 'audio/mpeg' });
 });
 
-for (const completed of [1, 2, 3]) {
-  test(`a run after ${completed} writes ends with the episode in the feed once`, async () => {
+for (const completed of [0, 1, 2, 3]) {
+  test(`a run that stopped after ${completed} writes is taken up without replacing anything published`, async () => {
     const store = memory();
-    await publishTrial(store, settings, episode, sound);
+    await publish(store, settings, episode, sound);
     const original = new Map(store.objects);
     store.writes.length = 0;
-    const first = publishTrial(
-      {
-        ...store,
-        async write(...args) {
-          if (store.writes.length === completed) throw new Error('stopped');
-          await store.write(...args);
-        },
-      },
-      settings,
-      tomorrow,
-      sound,
-    );
+    const write = async (...args: Parameters<typeof store.write>) => {
+      if (store.writes.length === completed) throw new Error('stopped');
+      await store.write(...args);
+    };
+    const first = publish({ ...store, write }, settings, tomorrow, sound);
     if (completed < 3) {
       await assert.rejects(first, /stopped/);
       assert.equal(store.objects.get(rss), original.get(rss));
-      for (const item of store.channel().item) {
-        const key = new URL(item.enclosure['@_url']).pathname.slice(1);
-        assert.ok(await store.size(key));
-      }
     } else await first;
 
-    // Only a day without an entry is made again; else its own recording and script stay.
-    const again = { ...tomorrow, script: 'Revised.' };
     const entered = completed > 1;
-    assert.equal(await finishTrial(store, settings, tomorrow), entered);
-    if (entered) {
-      await assert.rejects(publishTrial(store, settings, again, Uint8Array.of(4)), /Made already/);
-    } else await publishTrial(store, settings, again, Uint8Array.of(4));
+    const second = await publish(store, settings, { ...tomorrow, script: 'Revised.' }, Uint8Array.of(4));
+    assert.equal(second, !entered);
     const keys = ['episodes/trial-2028-03-06-am.mp3', 'trial/2028-03-06-am.json', rss];
-    assert.deepEqual(store.writes, entered ? keys : [keys[0], ...keys]);
+    assert.deepEqual(store.writes, entered ? keys : [...keys.slice(0, completed), ...keys]);
     for (const key of [audio, record]) assert.deepEqual(store.objects.get(key), original.get(key));
     const items = store.channel().item;
     assert.deepEqual(
@@ -118,185 +114,44 @@ for (const completed of [1, 2, 3]) {
   });
 }
 
-test('overlapping retries leave a single item for the same episode', async () => {
+test('a second run beside the first one is refused before it can pay for anything or write', async () => {
   const store = memory();
-  await Promise.all([publishTrial(store, settings, episode, sound), publishTrial(store, settings, episode, sound)]);
-  assert.equal(store.channel().item.length, 1);
-  assert.equal(store.objects.size, 3);
-});
-
-test('overlapping days include both stored episodes with their own audio lengths', async () => {
-  const store = memory();
-  await Promise.all([
-    publishTrial(store, settings, episode, sound),
-    publishTrial(store, settings, tomorrow, Uint8Array.of(1)),
-  ]);
-  const [latest, previous] = store.channel().item;
-  assert.equal(latest.title, tomorrow.title);
-  assert.equal(latest.enclosure['@_length'], '1');
-  assert.equal(previous.guid, `${settings.base_url}/${audio}`);
-  assert.equal(previous.enclosure['@_length'], '3');
-});
-
-test('a delayed feed write cannot remove a day published while the write was in flight', async () => {
-  const store = memory();
-  let delayed = true;
-  await publishTrial(
-    {
-      ...store,
-      async write(...args) {
-        if (args[0] === rss && delayed) {
-          delayed = false;
-          await publishTrial(store, settings, tomorrow, Uint8Array.of(4));
-        }
-        await store.write(...args);
-      },
-    },
-    settings,
-    episode,
-    sound,
-  );
-  const items = store.channel().item;
-  assert.equal(items.length, 2);
-  assert.equal(items[0].title, tomorrow.title);
-  assert.equal(items[1].guid, `${settings.base_url}/${audio}`);
-});
-
-test('a shorter recording stops publication before its entry makes it count', async () => {
-  const store = memory();
-  await assert.rejects(
-    publishTrial(
-      {
-        ...store,
-        async write(...args) {
-          await store.write(...args);
-          if (args[0] === audio) store.objects.set(audio, sound.slice(1));
-        },
-      },
-      settings,
-      episode,
-      sound,
-    ),
-    /audio verification failed/,
-  );
-  assert.deepEqual(store.writes, [audio]);
-});
-
-for (const script of [null, 'Earlier version.']) {
-  test(`a ${script ? 'stale' : 'damaged'} archive write stops publication before the feed changes`, async () => {
-    const store = memory();
+  await publishTrial(store, settings, episode, async () => {
     await assert.rejects(
-      publishTrial(
-        {
-          ...store,
-          async write(...args) {
-            await store.write(...args);
-            if (args[0] === record) {
-              const saved = JSON.parse(String(args[1]));
-              store.objects.set(record, JSON.stringify({ ...saved, script }));
-            }
-          },
-        },
-        settings,
-        episode,
-        sound,
-      ),
-      { message: `${script ? 'Unexpected' : 'Invalid'} episode in ${record}` },
+      publishTrial(store, settings, episode, async () => assert.fail()),
+      /another run is at work/,
     );
-    assert.deepEqual(store.writes, [audio, record]);
+    return { ...episode, mp3: sound };
   });
-}
+  assert.deepEqual(store.writes, [audio, record, rss]);
+});
 
-test('damaged archive data names the key without exposing contents or replacing the feed', async () => {
+test('a feed that is behind its archive is written again, and one that is not stays as it is', async () => {
   const store = memory();
-  await publishTrial(store, settings, episode, sound);
-  const original = store.objects.get(rss);
-  for (const bad of [
-    'private',
-    '{}',
-    JSON.stringify({ ...episode, audio_file: 'other.mp3', script_file: 'other.md' }),
-  ]) {
-    store.objects.set(record, bad);
-    await assert.rejects(publishTrial(store, settings, tomorrow, sound), { message: `Invalid episode in ${record}` });
-    assert.equal(store.objects.get(rss), original);
+  await publish(store, settings, episode, sound);
+  const good = String(store.objects.get(rss));
+  for (const behind of [good.replace(/<item>.*<\/item>/s, ''), good.replace('length="3"', 'length="2"'), good]) {
+    store.objects.set(rss, behind);
+    store.writes.length = 0;
+    assert.equal(await publish(store, settings, episode, sound), false);
+    assert.deepEqual(store.writes, behind === good ? [] : [rss]);
+    assert.equal(store.objects.get(rss), good);
   }
 });
 
-test('a same-day retry reports a damaged record before overwriting it', async () => {
-  const store = memory();
-  store.objects.set(record, '');
-  await assert.rejects(publishTrial(store, settings, episode, sound), { message: `Invalid episode in ${record}` });
-  assert.deepEqual(store.writes, []);
-});
-
-test('a missing older recording prevents publishing a broken enclosure', async () => {
-  const store = memory();
-  await publishTrial(store, settings, episode, sound);
-  store.objects.delete(audio);
-  await assert.rejects(publishTrial(store, settings, tomorrow, sound), /Missing or empty audio/);
-});
-
-test('missing archive metadata cannot silently remove a published episode', async () => {
-  const store = memory();
-  await publishTrial(store, settings, episode, sound);
-  store.objects.delete(record);
-  await assert.rejects(publishTrial(store, settings, tomorrow, sound), /lose a published episode/);
-  assert.deepEqual(store.writes, [audio, record, rss]);
-});
-
-test('an invalid XML character in a script stops publication before anything is written', async () => {
-  const store = memory();
-  await publishTrial(store, settings, episode, sound);
-  await assert.rejects(
-    publishTrial(store, settings, { ...tomorrow, script: 'Broken\u0000text' }, Uint8Array.of(4)),
-    /Cannot read RSS feed/,
-  );
-  assert.deepEqual(store.writes, [audio, record, rss]);
-});
-
-test('rejects empty audio before replacing any object', async () => {
-  const store = memory();
-  await assert.rejects(publishTrial(store, settings, episode, new Uint8Array()), /empty audio/);
-  assert.deepEqual(store.writes, []);
-});
-
-test('a one-item feed can rotate when the previous episode is still archived', async () => {
-  const store = memory();
-  const limited = { ...settings, feed_max_episodes: 1 };
-  await publishTrial(store, limited, episode, sound);
-  await publishTrial(store, limited, tomorrow, sound);
-  const items = store.channel().item;
-  assert.equal(items.length, 1);
-  assert.equal(items[0].title, tomorrow.title);
-});
-
-test('an episode outside the feed limit cannot pass verification', async () => {
-  const store = memory();
-  await publishTrial(store, settings, tomorrow, sound);
-  const limited = { ...settings, feed_max_episodes: 1 };
-  await assert.rejects(publishTrial(store, limited, episode, sound), /omits episode/);
-  await publishTrial(store, settings, episode, sound);
-  await assert.rejects(finishTrial(store, limited, episode), /omits episode/);
-});
-
-for (const key of [rss, audio]) {
-  test(`detects loss of ${key} after writing the feed`, async () => {
+for (const [key, damage, writes] of [
+  [audio, sound.slice(1), [audio]],
+  [record, '{}', [audio, record]],
+  [rss, '', [audio, record, rss]],
+] as const) {
+  test(`a damaged write of ${key} stops publication there`, async () => {
     const store = memory();
-    await assert.rejects(
-      publishTrial(
-        {
-          ...store,
-          async write(...args) {
-            await store.write(...args);
-            if (args[0] === rss) store.objects.delete(key);
-          },
-        },
-        settings,
-        episode,
-        sound,
-      ),
-      /verification failed/,
-    );
+    const write = async (...args: Parameters<typeof store.write>) => {
+      await store.write(...args);
+      if (args[0] === key) store.objects.set(key, damage);
+    };
+    await assert.rejects(publish({ ...store, write }, settings, episode, sound), /verification failed/);
+    assert.deepEqual(store.writes, writes);
   });
 }
 
@@ -305,10 +160,69 @@ test('a published episode without its entry or recording stops the run instead o
     [record, /lose a published episode/],
     [audio, /Missing or empty audio/],
   ] as const) {
-    const store = memory();
-    await publishTrial(store, settings, episode, sound);
-    store.objects.delete(key);
-    await assert.rejects(finishTrial(store, settings, episode), message);
-    assert.deepEqual(store.writes, [audio, record, rss]);
+    for (const next of [episode, tomorrow]) {
+      const store = memory();
+      await publish(store, settings, episode, sound);
+      store.objects.delete(key);
+      await assert.rejects(publish(store, settings, next, sound), message);
+      assert.deepEqual(store.writes, [audio, record, rss]);
+    }
   }
+});
+
+test('damaged archive data names the key without exposing contents or replacing the feed', async () => {
+  const store = memory();
+  await publish(store, settings, episode, sound);
+  const original = store.objects.get(rss);
+  for (const bad of [
+    'private',
+    '{}',
+    JSON.stringify({ ...episode, audio_file: 'other.mp3', script_file: 'other.md' }),
+  ]) {
+    store.objects.set(record, bad);
+    await assert.rejects(publish(store, settings, tomorrow, sound), { message: `Invalid episode in ${record}` });
+    assert.equal(store.objects.get(rss), original);
+  }
+});
+
+test('a same-day retry reports a damaged record before overwriting it', async () => {
+  const store = memory();
+  store.objects.set(record, '');
+  await assert.rejects(publish(store, settings, episode, sound), { message: `Invalid episode in ${record}` });
+  assert.deepEqual(store.writes, []);
+});
+
+test('an invalid XML character in a script stops publication before anything is written', async () => {
+  const store = memory();
+  await publish(store, settings, episode, sound);
+  await assert.rejects(
+    publish(store, settings, { ...tomorrow, script: 'Broken\u0000text' }, Uint8Array.of(4)),
+    /Cannot read RSS feed/,
+  );
+  assert.deepEqual(store.writes, [audio, record, rss]);
+});
+
+test('rejects empty audio before replacing any object', async () => {
+  const store = memory();
+  await assert.rejects(publish(store, settings, episode, new Uint8Array()), /empty audio/);
+  assert.deepEqual(store.writes, []);
+});
+
+test('a one-item feed can rotate when the previous episode is still archived', async () => {
+  const store = memory();
+  const limited = { ...settings, feed_max_episodes: 1 };
+  await publish(store, limited, episode, sound);
+  await publish(store, limited, tomorrow, sound);
+  const items = store.channel().item;
+  assert.equal(items.length, 1);
+  assert.equal(items[0].title, tomorrow.title);
+});
+
+test('an episode outside the feed limit cannot pass verification', async () => {
+  const store = memory();
+  await publish(store, settings, tomorrow, sound);
+  const limited = { ...settings, feed_max_episodes: 1 };
+  await assert.rejects(publish(store, limited, episode, sound), /omits episode/);
+  await publish(store, settings, episode, sound);
+  await assert.rejects(publish(store, limited, episode, sound), /omits episode/);
 });
