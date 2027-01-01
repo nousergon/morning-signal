@@ -211,9 +211,8 @@ test('a trial does not miss its feed, print the script or leave its temporary fo
   assert.match(objects.get(feedKey) ?? '', /episodes\/trial-2028-03-07-am\.mp3" length="14"/);
   assert.equal(JSON.parse(objects.get('trial/2028-03-07-am.json') ?? '').script, `Welcome to Morning Signal. ${body}`);
   assert.deepEqual([folders.length, existsSync(folders[0] ?? '')], [1, false]);
-  assert.deepEqual(lines.slice(-3), [
+  assert.deepEqual(lines.slice(-2), [
     { step: 'voice', outcome: 'ok', seconds: 0, parts: 2, bytes: 14 },
-    { step: 'publish', outcome: 'ok', seconds: 0, bytes: 14 },
     { step: 'trial', outcome: 'ok', seconds: 0, words: 504, bytes: 14 },
   ]);
 });
@@ -239,7 +238,7 @@ test('a trial that stopped before its entry, or has no voice key, is not taken f
   objects.set('episodes/trial-2028-03-07-am.mp3', 'an unfinished trial');
   const keyless = await draft({}, {}, { ...trial, voiceKey: undefined });
   assert.deepEqual([keyless.done, keyless.asked.length], [false, 0]);
-  const why = 'trial feed: invalid setting: MORNING_SIGNAL_GOOGLE_KEY';
+  const why = 'invalid setting: MORNING_SIGNAL_GOOGLE_KEY';
   assert.deepEqual(keyless.lines.at(-1), { step: 'trial', outcome: 'error', seconds: 0, why });
   assert.equal((await draft({}, {}, trial)).done, true);
   assert.equal(objects.get('episodes/trial-2028-03-07-am.mp3'), sound);

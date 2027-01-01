@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { type askModel, ConnectorError, modelName } from './ask.ts';
 import { BucketError, type bucket } from './bucket.ts';
 import { episodeDay } from './day.ts';
-import { finishTrial, publishTrial } from './publish.ts';
+import { publishTrial } from './publish.ts';
 import { countWords, news, writeScript } from './script.ts';
 import { configVariable, SettingsError, settings, voiceVariable } from './settings.ts';
 import { VoiceError } from './voice.ts';
@@ -23,10 +23,7 @@ export type Parts = {
 
 type Settings = ReturnType<typeof settings>;
 
-/**
- * With it, a run makes the sound too and puts the episode into the trial's feed.
- * Two at once would pay twice and mix their files, so the caller sees to it that there is only one.
- */
+/** With it, a run makes the sound too and puts the episode into the trial's feed. */
 export type Trial = {
   bucket: (region: string, name: string) => ReturnType<typeof bucket>;
   voiceKey: string | undefined;
@@ -85,25 +82,22 @@ async function makeSound(speak: (file: string) => Promise<number>) {
   try {
     const file = join(folder, 'episode.mp3');
     const count = await outside('voice', () => speak(file));
-    return { count, sound: await outside('read sound', () => readFile(file)) };
+    return { count, mp3: await outside('read sound', () => readFile(file)) };
   } finally {
     await outside('remove temporary folder', () => rm(folder, { recursive: true, force: true }));
   }
 }
 
-/** Writes today's script and prints it, or publishes it as a trial. Returns whether it did; the log says why not. */
+/**
+ * Writes today's script and prints it, or publishes the whole episode as a trial.
+ * Returns whether it did; the log's last line says why not.
+ */
 export async function run(
   parts: Parts,
   options: { settings: string | undefined; trial?: Trial | undefined },
 ): Promise<boolean> {
   const { trial } = options;
-  const begin = parts.clock().getTime();
-  const whole: Line = { outcome: 'ok' };
-
-  function log(name: string, start: number, { outcome, ...rest }: Line) {
-    const seconds = (parts.clock().getTime() - start) / 1000;
-    parts.log(JSON.stringify({ step: name, outcome, seconds, ...rest }));
-  }
+  let failed: string | undefined; // The innermost step that did, for the steps around it.
 
   async function step<T>(name: string, work: (line: Line) => T | Promise<T>): Promise<T> {
     const start = parts.clock().getTime();
@@ -112,40 +106,17 @@ export async function run(
       return await work(line);
     } catch (error) {
       line.outcome = 'error';
-      line.why = reason(error);
-      whole.why = `${name}: ${line.why}`;
+      line.why = failed ?? reason(error);
+      failed ??= `${name}: ${line.why}`;
       throw error;
     } finally {
-      log(name, start, line);
+      const { outcome, ...rest } = line;
+      const seconds = (parts.clock().getTime() - start) / 1000;
+      parts.log(JSON.stringify({ step: name, outcome, seconds, ...rest }));
     }
   }
 
-  try {
-    const config = await step('settings', async () =>
-      settings(await outside(`read ${configVariable}`, () => parts.readFile(options.settings))),
-    );
-
-    const today = await step('day', async (line) => {
-      const day = episodeDay(await outside('clock', parts.clock));
-      line.day = day.day;
-      return day;
-    });
-
-    const episode = { date: today.day, edition: 'am' } as const;
-    const made =
-      trial &&
-      (await step('trial feed', async (line) => {
-        const store = await outside('open bucket', () => trial.bucket(config.s3_region, config.s3_bucket));
-        if (await finishTrial(store, config, episode)) {
-          line.why = whole.why = 'made already';
-          return undefined;
-        }
-        const key = trial.voiceKey;
-        if (!key) throw new SettingsError(voiceVariable); // Before a model is asked, so it costs nothing.
-        return { store, key };
-      }));
-    if (trial && !made) return true;
-
+  async function writeToday(config: Settings, today: ReturnType<typeof episodeDay>) {
     const { open, digest } = await step('news', async (line) => {
       const open = await outside('connect', () => parts.buckets(config.s3_region));
       const input = await readJson(open, config.news_context.s3_bucket, config.news_context.s3_key);
@@ -173,32 +144,51 @@ export async function run(
       return name;
     });
 
-    const script = await step('script', async (line) => {
+    return step('script', async (line) => {
       line.model = model;
       const ask = (system: string, user: string) => parts.ask(model)(system, user);
       const script = await writeScript(ask, config.prompts[today.kind], today, digest);
-      line.words = whole.words = countWords(script);
+      line.words = countWords(script);
       if (!trial) await outside('print', () => parts.print(script));
       return script;
     });
-    if (!trial || !made) return true;
+  }
 
-    const sound = await step('voice', async (line) => {
-      const { count, sound } = await makeSound((file) => trial.speak(script, file, config, made.key));
-      line.parts = count;
-      line.bytes = whole.bytes = sound.length;
-      return sound;
+  try {
+    const config = await step('settings', async () =>
+      settings(await outside(`read ${configVariable}`, () => parts.readFile(options.settings))),
+    );
+
+    const today = await step('day', async (line) => {
+      const day = episodeDay(await outside('clock', parts.clock));
+      line.day = day.day;
+      return day;
     });
-    await step('publish', async (line) => {
-      const generated_at = parts.clock().toISOString();
-      await publishTrial(made.store, config, { ...episode, generated_at, title: null, script }, sound);
-      line.bytes = sound.length;
+
+    if (!trial) {
+      await writeToday(config, today);
+      return true;
+    }
+
+    await step('trial', async (line) => {
+      const store = await outside('open bucket', () => trial.bucket(config.s3_region, config.s3_bucket));
+      const made = await publishTrial(store, config, { date: today.day, edition: 'am' }, async () => {
+        const key = trial.voiceKey;
+        if (!key) throw new SettingsError(voiceVariable); // Before a model is asked, so it costs nothing.
+        const script = await writeToday(config, today);
+        line.words = countWords(script);
+        const mp3 = await step('voice', async (voice) => {
+          const { count, mp3 } = await makeSound((file) => trial.speak(script, file, config, key));
+          voice.parts = count;
+          voice.bytes = line.bytes = mp3.length;
+          return mp3;
+        });
+        return { generated_at: parts.clock().toISOString(), title: null, script, mp3 };
+      });
+      if (!made) line.why = 'made already';
     });
     return true;
   } catch {
-    whole.outcome = 'error';
     return false; // The failed step has logged its reason.
-  } finally {
-    if (trial) log('trial', begin, whole);
   }
 }

@@ -1,7 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { SSMClient } from '@aws-sdk/client-ssm';
-import { alone } from './alone.ts';
 import { askModel } from './ask.ts';
 import { access, bucket, connect } from './bucket.ts';
 import { episodeDay } from './day.ts';
@@ -35,9 +34,9 @@ function dryRun() {
   }
 }
 
-async function trial() {
+function trial(): Trial {
   const role = process.env.MORNING_SIGNAL_RUNNER_ROLE_ARN;
-  const parts: Trial = {
+  return {
     bucket: (region, name) => bucket(connect(region, role), name),
     voiceKey: process.env[voiceVariable],
     speak: (script, file, { s3_region, tts }, key) =>
@@ -48,15 +47,6 @@ async function trial() {
         token: googleToken(new SSMClient(access(s3_region, role)), key),
       }),
   };
-  try {
-    return await alone('morning-signal-trial', () => make(parts));
-  } catch (error) {
-    // A run itself never throws, so this is the lock's.
-    const taken = error instanceof Error && 'code' in error && error.code === 'EADDRINUSE';
-    const why = taken ? 'another trial is running' : 'cannot take the lock';
-    console.error(JSON.stringify({ step: 'trial', outcome: 'error', why }));
-    return false;
-  }
 }
 
 function make(trial?: Trial) {
@@ -89,7 +79,7 @@ if (args.length === 0) {
 } else if (args.length === 1 && args[0] === '--draft') {
   if (!(await make())) process.exitCode = 1;
 } else if (args.length === 1 && args[0] === '--trial') {
-  if (!(await trial())) process.exitCode = 1;
+  if (!(await make(trial()))) process.exitCode = 1;
 } else {
   const failure = args.length === 1 && args[0] === '--dry-run' ? dryRun() : 'options';
   console.log(JSON.stringify({ step: failure ?? 'dry-run', outcome: failure ? 'error' : 'ok' }));

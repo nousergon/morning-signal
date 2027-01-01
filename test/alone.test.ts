@@ -10,7 +10,7 @@ test('two at once do not both do the work, and a killed one does not block the n
     await alone('${name}', () => new Promise(() => console.log('has it')));`;
   const other = spawn(process.execPath, ['--input-type=module', '-e', code]);
   await once(other.stdout, 'data');
-  await assert.rejects(alone(name, assert.fail), { code: 'EADDRINUSE' });
+  await assert.rejects(alone(name, assert.fail), /^Error: another run is at work$/);
   other.kill('SIGKILL');
   await once(other, 'close');
   assert.equal(await alone(name, async () => 'done'), 'done');
