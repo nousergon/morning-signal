@@ -1,8 +1,11 @@
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { alone } from './alone.ts';
 import type { bucket } from './bucket.ts';
 import { feed, lost } from './feed.ts';
 
 type Store = ReturnType<typeof bucket>;
+type Settings = Parameters<typeof feed>[0];
 const archive = 'trial/';
 const feedKey = 'episodes/trial-feed.xml';
 
@@ -14,89 +17,114 @@ const fields = z.object({
   script: z.string().regex(/\S/),
 });
 
-function files({ date, edition }: z.infer<typeof fields>) {
+const dayFields = fields.pick({ date: true, edition: true });
+type Day = z.infer<typeof dayFields>;
+
+function files({ date, edition }: Day) {
   const name = `${date}-${edition}`;
-  return { name, key: `${archive}${name}.json`, script_file: `${name}.md`, audio_file: `trial-${name}.mp3` };
+  return { name, key: `${archive}${name}.json`, script_file: `${name}.md` };
 }
 
-const entry = fields.extend({ script_file: z.string(), audio_file: z.string() });
+const entry = fields.extend({
+  script_file: z.string(),
+  audio_file: z.string(),
+  audio_bytes: z.int().positive(),
+});
 
 function readEntry(key: string, text: string | undefined) {
   try {
     const episode = entry.parse(JSON.parse(text ?? ''));
-    const { name, key: expectedKey, script_file, audio_file } = files(episode);
-    if (key !== expectedKey || episode.script_file !== script_file || episode.audio_file !== audio_file) {
-      throw new Error();
-    }
+    const { name, key: expectedKey, script_file } = files(episode);
+    const own = episode.script_file === script_file && episode.audio_file.startsWith(`trial-${name}-`);
+    if (key !== expectedKey || !own) throw new Error();
     return { name, episode };
   } catch {
     throw new Error(`Invalid episode in ${key}`);
   }
 }
 
-export async function publishTrial(
+async function archived(store: Store) {
+  const items = [];
+  for (const { key } of await store.list(archive)) {
+    const item = readEntry(key, await store.read(key));
+    const { audio_file, audio_bytes: size } = item.episode;
+    if ((await store.size(`episodes/${audio_file}`)) !== size) throw new Error(`Missing or damaged audio for ${key}`);
+    items.push({ ...item, size });
+  }
+  return items;
+}
+
+type Item = Awaited<ReturnType<typeof archived>>[number];
+
+function trialFeed(settings: Settings, items: readonly Item[], limit = settings.feed_max_episodes) {
+  const podcast = { ...settings.podcast, title: `${settings.podcast.title} (trial)` };
+  const built = Math.max(...items.map(({ episode }) => Date.parse(episode.generated_at)));
+  return feed({ ...settings, podcast, feed_max_episodes: limit }, items, new Date(built));
+}
+
+async function commit(store: Store, key: string, text: string, type: string, over: string | null) {
+  await store.write(key, text, type, over);
+  if ((await store.read(key)) !== text) throw new Error(`Verification failed for ${key}`);
+}
+
+async function write(
   store: Store,
-  settings: Parameters<typeof feed>[0],
+  settings: Settings,
+  items: readonly Item[],
+  feedVersion: string | null,
   episode: z.input<typeof fields>,
   mp3: Uint8Array,
 ) {
   const parsed = fields.safeParse(episode);
   if (!parsed.success || !mp3.length) throw new Error('Invalid trial episode or empty audio');
-  const { name, key: archiveKey, script_file, audio_file } = files(parsed.data);
-  const current = { ...parsed.data, script_file, audio_file };
-  const audioKey = `episodes/${audio_file}`;
+  const { name, key, script_file } = files(parsed.data);
+  const audio_file = `trial-${name}-${createHash('sha256').update(mp3).digest('hex').slice(0, 16)}.mp3`;
+  const own = { name, size: mp3.length, episode: { ...parsed.data, script_file, audio_file, audio_bytes: mp3.length } };
+  const xml = trialFeed(settings, [...items, own]);
+  lost(xml, xml, Infinity); // Throws when a reader could not read it, before anything is written.
 
-  const podcast = { ...settings.podcast, title: `${settings.podcast.title} (trial)` };
-  const trial = { ...settings, podcast };
-  const replacement = { name, episode: current, size: mp3.length };
-  const expected = feed(trial, [replacement], current.generated_at);
-  const body = JSON.stringify(current);
-  const generated = Date.parse(current.generated_at);
+  await store.write(`episodes/${audio_file}`, mp3, 'audio/mpeg');
+  if ((await store.size(`episodes/${audio_file}`)) !== mp3.length) throw new Error('Verification failed for the audio');
+  await commit(store, key, JSON.stringify(own.episode), 'application/json', null);
+  await commit(store, feedKey, xml, 'application/rss+xml', feedVersion);
+}
 
-  async function makeFeed(preview: boolean) {
-    const previous = await store.read(feedKey);
-    const episodes = preview ? [replacement] : [];
-    let built = generated;
-    for (const { key } of await store.list(archive)) {
-      const text = await store.read(key);
-      const item = readEntry(key, text);
-      const saved = Date.parse(item.episode.generated_at);
-      if (key === archiveKey) {
-        if (preview) {
-          if (saved > generated) throw new Error(`Stale episode for ${key}`);
-          continue;
-        }
-        if (text !== body) throw new Error(`Unexpected episode in ${key}`);
-      }
-      const size = await store.size(`episodes/${item.episode.audio_file}`);
-      if (key === archiveKey && size !== mp3.length) throw new Error('Trial audio verification failed');
-      if (!size) throw new Error(`Missing or empty audio for ${key}`);
-      built = Math.max(built, saved);
-      episodes.push({ ...item, size });
+/**
+ * Publishes the day's trial, once. Returns false, and doesn't call `make`, when the day is published already.
+ *
+ * What is published is never replaced, not even by a write that lands after its run has ended: a recording's name comes
+ * from its sound, an entry is written only where there is none, and the feed only over the one that was read. An entry
+ * comes after its sound, and the feed after the entry. So with an entry only the feed can be behind, and is repaired
+ * here. When an entry or a recording is gone or damaged, this throws before `make`.
+ *
+ * Until it ends every other run on this machine is refused, so that nobody pays twice.
+ */
+export async function publishTrial(
+  store: Store,
+  settings: Settings & { s3_bucket: string },
+  input: Day,
+  make: () => Promise<Omit<z.input<typeof fields>, keyof Day> & { mp3: Uint8Array }>,
+): Promise<boolean> {
+  const parsed = dayFields.safeParse(input);
+  if (!parsed.success) throw new Error('Invalid trial day');
+  const day = parsed.data;
+  return alone(`morning-signal ${settings.s3_bucket}/${feedKey}`, async () => {
+    const { text: previous, version } = await store.current(feedKey);
+    const items = await archived(store);
+    // Of the entire archive, so that even a one-item feed can rotate.
+    const all = trialFeed(settings, items, items.length);
+    if (lost(previous ?? all, all, Infinity).length) throw new Error('Trial feed would lose a published episode');
+    const { name } = files(day);
+    if (items.filter((item) => item.name > name).length >= settings.feed_max_episodes) {
+      throw new Error('Trial feed omits episode');
     }
-
-    const xml = feed(trial, episodes, new Date(built));
-    if (lost(expected, xml, settings.feed_max_episodes).length) throw new Error('Trial feed omits episode');
-    if (previous !== undefined) {
-      // Check against the entire archive so even a one-item feed can rotate.
-      const all = feed({ ...trial, feed_max_episodes: episodes.length }, episodes, new Date(built));
-      if (lost(previous, all, Infinity).length) throw new Error('Trial feed would lose a published episode');
+    if (items.some((item) => item.name === name)) {
+      const xml = trialFeed(settings, items);
+      if (previous !== xml) await commit(store, feedKey, xml, 'application/rss+xml', version);
+      return false;
     }
-    return { xml, previous };
-  }
-
-  // Check the proposed revision before replacing any part of a published episode.
-  await makeFeed(true);
-  await store.write(audioKey, mp3, 'audio/mpeg');
-  await store.write(archiveKey, body, 'application/json');
-  const { xml } = await makeFeed(false);
-  await store.write(feedKey, xml, 'application/rss+xml');
-
-  // A delayed write can overtake another day's feed. Repair only our own stale output.
-  let latest = await makeFeed(false);
-  if (latest.previous === xml && latest.xml !== xml) {
-    await store.write(feedKey, latest.xml, 'application/rss+xml');
-    latest = await makeFeed(false);
-  }
-  if (latest.previous !== latest.xml) throw new Error('Trial feed verification failed');
+    const { mp3, ...episode } = await make();
+    await write(store, settings, items, version, { ...episode, ...day }, mp3);
+    return true;
+  });
 }

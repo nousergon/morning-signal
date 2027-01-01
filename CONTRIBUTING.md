@@ -93,4 +93,6 @@ Never commit: credentials or where they are kept; account ids, bucket or role na
 | `test/script.test.ts` | Tests the episode day and script step, including the opening fixtures |
 | `src/alone.ts` | Keeps a second run away while one is at work |
 | `test/alone.test.ts` | Tests it with a second process |
+| `src/publish.ts` | Publishes the day's trial once, in a feed apart from the show's own |
+| `test/publish.test.ts` | Tests the trial's feed with a bucket in memory |
 | `src/morning_signal/node.py` | Starts the program from the Python package, with its ffmpeg |
