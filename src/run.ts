@@ -1,9 +1,14 @@
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { z } from 'zod';
 import { type askModel, ConnectorError, modelName } from './ask.ts';
 import { BucketError, type bucket } from './bucket.ts';
 import { episodeDay } from './day.ts';
+import { inTrialFeed, publishTrial } from './publish.ts';
 import { countWords, news, writeScript } from './script.ts';
 import { configVariable, SettingsError, settings } from './settings.ts';
+import { VoiceError } from './voice.ts';
 
 type Store = Pick<ReturnType<typeof bucket>, 'read'>;
 
@@ -16,16 +21,33 @@ export type Parts = {
   log: (line: string) => void;
 };
 
-type Line = { outcome: 'ok' | 'warning' | 'error'; why?: string; day?: string; words?: number; model?: string };
+type Settings = ReturnType<typeof settings>;
+
+/** With it, a run makes the sound too and puts the episode into the trial's feed. */
+export type Trial = {
+  force: boolean;
+  bucket: (region: string, name: string) => ReturnType<typeof bucket>;
+  speak: (script: string, file: string, config: Settings) => Promise<number>;
+};
+
+type Line = {
+  outcome: 'ok' | 'warning' | 'error';
+  why?: string;
+  day?: string;
+  words?: number;
+  model?: string;
+  parts?: number;
+  bytes?: number;
+};
 
 const choiceSchema = z.object({ model: z.string().regex(modelName) });
 
-// An outside part's error can hold a secret, so its text stops here. A BucketError has none.
+// An outside part's error can hold a secret, so its text stops here. A BucketError and a VoiceError have none.
 async function outside<T>(what: string, call: () => T | Promise<T>): Promise<T> {
   try {
     return await call();
   } catch (error) {
-    if (error instanceof BucketError) throw error;
+    if (error instanceof BucketError || error instanceof VoiceError) throw error;
     throw new Error(`${what} failed`);
   }
 }
@@ -55,8 +77,31 @@ async function readJson(open: (name: string) => Store, name: string, key: string
   }
 }
 
-/** Writes today's script and prints it. Returns whether it did; the log's last line says why not. */
-export async function run(parts: Parts, options: { settings: string | undefined }): Promise<boolean> {
+async function makeSound(speak: Trial['speak'], script: string, config: Settings) {
+  const folder = await outside('temporary folder', () => mkdtemp(join(tmpdir(), 'morning-signal-')));
+  try {
+    const file = join(folder, 'episode.mp3');
+    const count = await outside('voice', () => speak(script, file, config));
+    return { count, sound: await outside('read sound', () => readFile(file)) };
+  } finally {
+    await outside('remove temporary folder', () => rm(folder, { recursive: true, force: true }));
+  }
+}
+
+/** Writes today's script and prints it, or publishes it as a trial. Returns whether it did; the log says why not. */
+export async function run(
+  parts: Parts,
+  options: { settings: string | undefined; trial?: Trial | undefined },
+): Promise<boolean> {
+  const { trial } = options;
+  const begin = parts.clock().getTime();
+  const whole: Line = { outcome: 'ok' };
+
+  function log(name: string, start: number, { outcome, ...rest }: Line) {
+    const seconds = (parts.clock().getTime() - start) / 1000;
+    parts.log(JSON.stringify({ step: name, outcome, seconds, ...rest }));
+  }
+
   async function step<T>(name: string, work: (line: Line) => T | Promise<T>): Promise<T> {
     const start = parts.clock().getTime();
     const line: Line = { outcome: 'ok' };
@@ -65,11 +110,10 @@ export async function run(parts: Parts, options: { settings: string | undefined 
     } catch (error) {
       line.outcome = 'error';
       line.why = reason(error);
+      whole.why = `${name}: ${line.why}`;
       throw error;
     } finally {
-      const { outcome, ...rest } = line;
-      const seconds = (parts.clock().getTime() - start) / 1000;
-      parts.log(JSON.stringify({ step: name, outcome, seconds, ...rest }));
+      log(name, start, line);
     }
   }
 
@@ -83,6 +127,17 @@ export async function run(parts: Parts, options: { settings: string | undefined 
       line.day = day.day;
       return day;
     });
+
+    const episode = { date: today.day, edition: 'am' } as const;
+    const store =
+      trial &&
+      (await step('trial feed', async (line) => {
+        const store = await outside('open bucket', () => trial.bucket(config.s3_region, config.s3_bucket));
+        if (trial.force || !(await outside('read', () => inTrialFeed(store, episode)))) return store;
+        line.why = whole.why = 'already in the feed';
+        return undefined;
+      }));
+    if (trial && !store) return true;
 
     const { open, digest } = await step('news', async (line) => {
       const open = await outside('connect', () => parts.buckets(config.s3_region));
@@ -111,15 +166,32 @@ export async function run(parts: Parts, options: { settings: string | undefined 
       return name;
     });
 
-    await step('script', async (line) => {
+    const script = await step('script', async (line) => {
       line.model = model;
       const ask = (system: string, user: string) => parts.ask(model)(system, user);
       const script = await writeScript(ask, config.prompts[today.kind], today, digest);
-      line.words = countWords(script);
-      await outside('print', () => parts.print(script));
+      line.words = whole.words = countWords(script);
+      if (!trial) await outside('print', () => parts.print(script));
+      return script;
+    });
+    if (!trial || !store) return true;
+
+    const sound = await step('voice', async (line) => {
+      const { count, sound } = await makeSound(trial.speak, script, config);
+      line.parts = count;
+      line.bytes = whole.bytes = sound.length;
+      return sound;
+    });
+    await step('publish', async (line) => {
+      const generated_at = parts.clock().toISOString();
+      await publishTrial(store, config, { ...episode, generated_at, title: null, script }, sound);
+      line.bytes = sound.length;
     });
     return true;
   } catch {
+    whole.outcome = 'error';
     return false; // The failed step has logged its reason.
+  } finally {
+    if (trial) log('trial', begin, whole);
   }
 }

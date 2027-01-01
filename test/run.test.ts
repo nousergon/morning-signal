@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
 import { test } from 'node:test';
 import { stringify } from 'yaml';
 import { ConnectorError } from '../src/ask.ts';
 import { BucketError } from '../src/bucket.ts';
-import { type Parts, run } from '../src/run.ts';
+import { type Parts, run, type Trial } from '../src/run.ts';
+import { VoiceError } from '../src/voice.ts';
 
 const config = {
   s3_bucket: 'show',
@@ -20,7 +24,7 @@ const config = {
 const digest = { date: '2028-03-07', sections: { harbour: [{ title: 'Boats are up.' }] } };
 const body = 'Boats are up today. '.repeat(125).trim();
 
-async function draft(files: Record<string, unknown> = {}, changes: Partial<Parts> = {}) {
+async function draft(files: Record<string, unknown> = {}, changes: Partial<Parts> = {}, trial?: Trial) {
   const stored: Record<string, unknown> = { 'wire/digest': JSON.stringify(digest), ...files };
   const asked: string[][] = [];
   const printed: string[] = [];
@@ -46,7 +50,7 @@ async function draft(files: Record<string, unknown> = {}, changes: Partial<Parts
       log: (line) => log.push(line),
       ...changes,
     },
-    { settings: 'file' },
+    { settings: 'file', trial },
   );
   return { done, asked, printed, log, lines: log.map((line) => JSON.parse(line)) };
 }
@@ -173,4 +177,85 @@ test('does not exit with 0, or write to standard output, when a draft fails', ()
   const { seconds, ...line } = JSON.parse(result.stderr);
   assert.equal(typeof seconds, 'number');
   assert.deepEqual(line, { step: 'settings', outcome: 'error', why: 'read MORNING_SIGNAL_CONFIG failed' });
+});
+
+const feedKey = 'episodes/trial-feed.xml';
+const sound = 'sound of boats';
+
+function trialParts() {
+  const objects = new Map<string, string>();
+  const folders: string[] = [];
+  const trial: Trial = {
+    force: false,
+    bucket: () => ({
+      read: async (key) => objects.get(key),
+      write: async (key, body) => void objects.set(key, Buffer.from(body).toString()),
+      size: async (key) => objects.get(key)?.length,
+      list: async (prefix) =>
+        [...objects.keys()].filter((key) => key.startsWith(prefix)).map((key) => ({ key, size: 1 })),
+    }),
+    speak: async (_script, file) => {
+      folders.push(dirname(file));
+      await writeFile(file, sound);
+      return 2;
+    },
+  };
+  return { trial, objects, folders };
+}
+
+test('a trial does not miss its feed, print the script or leave its temporary folder', async () => {
+  const { trial, objects, folders } = trialParts();
+  const { done, printed, lines } = await draft({}, {}, trial);
+  assert.equal(done, true);
+  assert.deepEqual(printed, []);
+  assert.match(objects.get(feedKey) ?? '', /episodes\/trial-2028-03-07-am\.mp3" length="14"/);
+  assert.equal(JSON.parse(objects.get('trial/2028-03-07-am.json') ?? '').script, `Welcome to Morning Signal. ${body}`);
+  assert.deepEqual([folders.length, existsSync(folders[0] ?? '')], [1, false]);
+  assert.deepEqual(lines.slice(-3), [
+    { step: 'voice', outcome: 'ok', seconds: 0, parts: 2, bytes: 14 },
+    { step: 'publish', outcome: 'ok', seconds: 0, bytes: 14 },
+    { step: 'trial', outcome: 'ok', seconds: 0, words: 504, bytes: 14 },
+  ]);
+});
+
+test('a second trial of a day does not pay for model and voice again, unless forced or stopped before the feed', async () => {
+  const { trial, objects, folders } = trialParts();
+  await draft({}, {}, trial);
+  const second = await draft({}, {}, trial);
+  assert.equal(second.done, true);
+  assert.deepEqual([second.asked.length, folders.length], [0, 1]);
+  assert.deepEqual(second.lines.at(-1), { step: 'trial', outcome: 'ok', seconds: 0, why: 'already in the feed' });
+
+  assert.equal((await draft({}, {}, { ...trial, force: true })).asked.length, 1);
+  objects.delete(feedKey);
+  assert.equal((await draft({}, {}, trial)).asked.length, 1);
+  assert.equal(objects.has(feedKey), true);
+});
+
+test('a failed voice does not change the feed, leave its folder or log a secret', async () => {
+  for (const [error, why] of [
+    [new VoiceError('speak: HTTP 403'), 'speak: HTTP 403'],
+    [new Error('private'), 'voice failed'],
+  ] as const) {
+    const { trial, objects, folders } = trialParts();
+    const speak: Trial['speak'] = async (_script, file) => {
+      folders.push(dirname(file));
+      throw error;
+    };
+    const { done, log, lines } = await draft({}, {}, { ...trial, speak });
+    assert.equal(done, false);
+    assert.equal(objects.size, 0);
+    assert.deepEqual([folders.length, existsSync(folders[0] ?? '')], [1, false]);
+    assert.deepEqual(lines.slice(-2), [
+      { step: 'voice', outcome: 'error', seconds: 0, why },
+      { step: 'trial', outcome: 'error', seconds: 0, why: `voice: ${why}`, words: 504 },
+    ]);
+    assert.doesNotMatch(log.join(), /private/);
+  }
+});
+
+test('a trial without the name of its voice key does not reach the model', () => {
+  const result = spawnSync(process.execPath, ['src/main.ts', '--trial'], { env: {}, encoding: 'utf8' });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /^\{"step":"trial","outcome":"error","why":"no MORNING_SIGNAL_GOOGLE_KEY"\}\n$/);
 });

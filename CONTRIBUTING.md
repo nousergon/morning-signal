@@ -83,7 +83,7 @@ Never commit: credentials or where they are kept; account ids, bucket or role na
 | File | What it owns |
 |---|---|
 | `src/main.ts` | The program options, dry run, real outside parts and exit status |
-| `src/run.ts` | The order of the steps, the choice of model, and the log line of each step |
+| `src/run.ts` | The order of the steps of a draft and of a trial, the choice of model, and the log line of each step |
 | `test/run.test.ts` | Tests the run with buckets in memory and a false model |
 | `src/settings.ts` | Checks the shared YAML file and selects the TypeScript settings |
 | `test/settings.test.ts` | Tests the shared settings and dry run |
@@ -91,4 +91,6 @@ Never commit: credentials or where they are kept; account ids, bucket or role na
 | `src/market-holidays.json` | Days on which New York doesn't trade |
 | `src/script.ts` | Formats the news digest and model request, then checks and cleans the answer |
 | `test/script.test.ts` | Tests the episode day and script step, including the opening fixtures |
+| `src/publish.ts` | The trial's episodes and their feed, apart from the show's own |
+| `test/publish.test.ts` | Tests the trial's feed with a bucket in memory |
 | `src/morning_signal/node.py` | Starts the program from the Python package, with its ffmpeg |

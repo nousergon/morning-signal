@@ -34,6 +34,15 @@ function readEntry(key: string, text: string | undefined) {
   }
 }
 
+/** Whether the trial's feed has the episode. An entry alone is not enough: a run can stop before it writes the feed. */
+export async function inTrialFeed(
+  store: Pick<Store, 'read'>,
+  episode: Pick<z.infer<typeof fields>, 'date' | 'edition'>,
+) {
+  const text = await store.read(feedKey);
+  return text?.includes(`/episodes/trial-${episode.date}-${episode.edition}.mp3`) ?? false;
+}
+
 export async function publishTrial(
   store: Store,
   settings: Parameters<typeof feed>[0],

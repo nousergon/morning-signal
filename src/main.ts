@@ -1,10 +1,13 @@
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { SSMClient } from '@aws-sdk/client-ssm';
 import { askModel } from './ask.ts';
-import { bucket, connect } from './bucket.ts';
+import { access, bucket, connect } from './bucket.ts';
 import { episodeDay } from './day.ts';
-import { run } from './run.ts';
+import { googleToken } from './google.ts';
+import { run, type Trial } from './run.ts';
 import { configVariable, SettingsError, settings } from './settings.ts';
+import { speak } from './voice.ts';
 
 function readFile(path = '') {
   return new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(path));
@@ -31,7 +34,30 @@ function dryRun() {
   }
 }
 
-function draft() {
+const voiceKey = 'MORNING_SIGNAL_GOOGLE_KEY';
+
+function trial(force: boolean) {
+  const role = process.env.MORNING_SIGNAL_RUNNER_ROLE_ARN;
+  const key = process.env[voiceKey];
+  if (!key) {
+    // Known before a model is asked, so it costs nothing.
+    console.error(JSON.stringify({ step: 'trial', outcome: 'error', why: `no ${voiceKey}` }));
+    return false;
+  }
+  return make({
+    force,
+    bucket: (region, name) => bucket(connect(region, role), name),
+    speak: (script, file, { s3_region, tts }) =>
+      speak(script, file, {
+        languageCode: tts.google_language,
+        name: tts.google_voice,
+        speed: tts.speed,
+        token: googleToken(new SSMClient(access(s3_region, role)), key),
+      }),
+  });
+}
+
+function make(trial?: Trial) {
   return run(
     {
       clock: () => new Date(),
@@ -48,7 +74,7 @@ function draft() {
         }),
       log: (line) => console.error(line),
     },
-    { settings: process.env[configVariable] },
+    { settings: process.env[configVariable], trial },
   );
 }
 
@@ -59,7 +85,9 @@ if (args.length === 0) {
 } else if (args.length === 1 && args[0] === '--version') {
   console.log('morning-signal, the TypeScript version');
 } else if (args.length === 1 && args[0] === '--draft') {
-  if (!(await draft())) process.exitCode = 1;
+  if (!(await make())) process.exitCode = 1;
+} else if (args[0] === '--trial' && (args.length === 1 || (args.length === 2 && args[1] === '--force'))) {
+  if (!(await trial(args.length === 2))) process.exitCode = 1;
 } else {
   const failure = args.length === 1 && args[0] === '--dry-run' ? dryRun() : 'options';
   console.log(JSON.stringify({ step: failure ?? 'dry-run', outcome: failure ? 'error' : 'ok' }));
