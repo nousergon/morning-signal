@@ -3,7 +3,7 @@ import { mkdtemp, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-/** Its text is this file's own: never the text, the token or the voice service's answer. */
+/** Its text is this file's own: never the text, the token, or what the voice service or ffmpeg says. */
 export class VoiceError extends Error {}
 
 type VoiceOptions = {
@@ -136,7 +136,7 @@ function fileError(error: NodeJS.ErrnoException): never {
 }
 
 function startFfmpeg(program: string, args: string[]) {
-  return spawn(program, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+  return spawn(program, args, { stdio: 'ignore' });
 }
 
 async function adjustSpeed(input: string, output: string, { start = startFfmpeg, speed }: VoiceOptions) {
@@ -148,18 +148,11 @@ async function adjustSpeed(input: string, output: string, { start = startFfmpeg,
   } catch {
     throw startError;
   }
-  let tail = '';
-  child.stderr?.setEncoding('utf8').on('data', (data: string) => {
-    tail = (tail + data).slice(-4096);
-  });
   await new Promise<void>((resolve, reject) => {
     child.once('error', () => reject(startError));
     child.once('close', (code, signal) => {
       if (code === 0) resolve();
-      else {
-        const lines = tail.replaceAll(input, 'in.mp3').replaceAll(output, 'out.mp3').trimEnd().split('\n').slice(-5);
-        reject(new VoiceError(`speak: ffmpeg failed (${code ?? signal})\n${lines.join('\n')}`));
-      }
+      else reject(new VoiceError(`speak: ffmpeg failed (${code ?? signal})`));
     });
   });
   const result = await stat(output).catch(fileError);

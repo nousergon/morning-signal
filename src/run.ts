@@ -23,7 +23,10 @@ export type Parts = {
 
 type Settings = ReturnType<typeof settings>;
 
-/** With it, a run makes the sound too and puts the episode into the trial's feed. */
+/**
+ * With it, a run makes the sound too and puts the episode into the trial's feed.
+ * One run at a time: the service manager that starts it doesn't start a second one beside it, so there is no lock here.
+ */
 export type Trial = {
   force: boolean;
   bucket: (region: string, name: string) => ReturnType<typeof bucket>;
@@ -133,7 +136,7 @@ export async function run(
       trial &&
       (await step('trial feed', async (line) => {
         const store = await outside('open bucket', () => trial.bucket(config.s3_region, config.s3_bucket));
-        if (trial.force || !(await outside('read', () => inTrialFeed(store, episode)))) return store;
+        if (trial.force || !(await outside('read', () => inTrialFeed(store, config, episode)))) return store;
         line.why = whole.why = 'already in the feed';
         return undefined;
       }));

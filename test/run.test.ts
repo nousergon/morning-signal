@@ -227,9 +227,19 @@ test('a second trial of a day does not pay for model and voice again, unless for
   assert.deepEqual(second.lines.at(-1), { step: 'trial', outcome: 'ok', seconds: 0, why: 'already in the feed' });
 
   assert.equal((await draft({}, {}, { ...trial, force: true })).asked.length, 1);
-  objects.delete(feedKey);
-  assert.equal((await draft({}, {}, trial)).asked.length, 1);
-  assert.equal(objects.has(feedKey), true);
+  // What a run leaves behind that stopped between two writes, and what someone else can damage.
+  const feed = objects.get(feedKey) ?? '';
+  const sound = 'episodes/trial-2028-03-07-am.mp3';
+  for (const damage of [
+    () => objects.delete(feedKey),
+    () => objects.delete(sound),
+    () => objects.set(sound, 'a new and longer sound'),
+    () => objects.set(feedKey, feed.replace(/<item>.*<\/item>/s, `<!-- ${sound} -->`)),
+  ]) {
+    damage();
+    assert.equal((await draft({}, {}, trial)).asked.length, 1);
+    assert.equal(objects.get(feedKey), feed);
+  }
 });
 
 test('a failed voice does not change the feed, leave its folder or log a secret', async () => {

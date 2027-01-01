@@ -14,7 +14,9 @@ const fields = z.object({
   script: z.string().regex(/\S/),
 });
 
-function files({ date, edition }: z.infer<typeof fields>) {
+type Day = Pick<z.infer<typeof fields>, 'date' | 'edition'>;
+
+function files({ date, edition }: Day) {
   const name = `${date}-${edition}`;
   return { name, key: `${archive}${name}.json`, script_file: `${name}.md`, audio_file: `trial-${name}.mp3` };
 }
@@ -34,13 +36,36 @@ function readEntry(key: string, text: string | undefined) {
   }
 }
 
-/** Whether the trial's feed has the episode. An entry alone is not enough: a run can stop before it writes the feed. */
-export async function inTrialFeed(
-  store: Pick<Store, 'read'>,
-  episode: Pick<z.infer<typeof fields>, 'date' | 'edition'>,
-) {
-  const text = await store.read(feedKey);
-  return text?.includes(`/episodes/trial-${episode.date}-${episode.edition}.mp3`) ?? false;
+async function archived(store: Store) {
+  const items = [];
+  for (const { key } of await store.list(archive)) {
+    const text = await store.read(key);
+    const item = readEntry(key, text);
+    items.push({ ...item, key, text, size: await store.size(`episodes/${item.episode.audio_file}`) });
+  }
+  return items;
+}
+
+type Item = Pick<Awaited<ReturnType<typeof archived>>[number], 'name' | 'episode' | 'size'>;
+
+function trialFeed(settings: Parameters<typeof feed>[0], items: readonly Item[], limit = settings.feed_max_episodes) {
+  const podcast = { ...settings.podcast, title: `${settings.podcast.title} (trial)` };
+  const entries = items.map(({ name, episode, size }) => {
+    if (!size) throw new Error(`Missing or empty audio for ${files(episode).key}`);
+    return { name, episode, size };
+  });
+  const built = Math.max(...items.map(({ episode }) => Date.parse(episode.generated_at)));
+  return feed({ ...settings, podcast, feed_max_episodes: limit }, entries, new Date(built));
+}
+
+/**
+ * Whether the day's trial is complete: its entry and sound are stored, and the feed is exactly what the archive makes.
+ * So a run that stopped between two writes, a forced one too, doesn't count, and the next run repairs it.
+ */
+export async function inTrialFeed(store: Store, settings: Parameters<typeof feed>[0], day: Day) {
+  const items = await archived(store);
+  if (!items.some(({ key, size }) => key === files(day).key && size)) return false;
+  return (await store.read(feedKey)) === trialFeed(settings, items);
 }
 
 export async function publishTrial(
@@ -55,40 +80,26 @@ export async function publishTrial(
   const current = { ...parsed.data, script_file, audio_file };
   const audioKey = `episodes/${audio_file}`;
 
-  const podcast = { ...settings.podcast, title: `${settings.podcast.title} (trial)` };
-  const trial = { ...settings, podcast };
   const replacement = { name, episode: current, size: mp3.length };
-  const expected = feed(trial, [replacement], current.generated_at);
+  const expected = trialFeed(settings, [replacement]);
   const body = JSON.stringify(current);
-  const generated = Date.parse(current.generated_at);
 
   async function makeFeed(preview: boolean) {
     const previous = await store.read(feedKey);
-    const episodes = preview ? [replacement] : [];
-    let built = generated;
-    for (const { key } of await store.list(archive)) {
-      const text = await store.read(key);
-      const item = readEntry(key, text);
-      const saved = Date.parse(item.episode.generated_at);
-      if (key === archiveKey) {
-        if (preview) {
-          if (saved > generated) throw new Error(`Stale episode for ${key}`);
-          continue;
-        }
-        if (text !== body) throw new Error(`Unexpected episode in ${key}`);
-      }
-      const size = await store.size(`episodes/${item.episode.audio_file}`);
-      if (key === archiveKey && size !== mp3.length) throw new Error('Trial audio verification failed');
-      if (!size) throw new Error(`Missing or empty audio for ${key}`);
-      built = Math.max(built, saved);
-      episodes.push({ ...item, size });
+    const saved = await archived(store);
+    const own = saved.find(({ key }) => key === archiveKey);
+    if (preview && own && Date.parse(own.episode.generated_at) > Date.parse(current.generated_at)) {
+      throw new Error(`Stale episode for ${archiveKey}`);
     }
+    if (!preview && own && own.text !== body) throw new Error(`Unexpected episode in ${archiveKey}`);
+    if (!preview && own && own.size !== mp3.length) throw new Error('Trial audio verification failed');
+    const items: Item[] = preview ? [...saved.filter((item) => item !== own), replacement] : saved;
 
-    const xml = feed(trial, episodes, new Date(built));
+    const xml = trialFeed(settings, items);
     if (lost(expected, xml, settings.feed_max_episodes).length) throw new Error('Trial feed omits episode');
     if (previous !== undefined) {
       // Check against the entire archive so even a one-item feed can rotate.
-      const all = feed({ ...trial, feed_max_episodes: episodes.length }, episodes, new Date(built));
+      const all = trialFeed(settings, items, items.length);
       if (lost(previous, all, Infinity).length) throw new Error('Trial feed would lose a published episode');
     }
     return { xml, previous };

@@ -188,7 +188,7 @@ test('a failed later part never replaces an earlier episode with partial audio',
   assert.deepEqual(await readdir(dir), ['episode.mp3']);
 });
 
-test('ffmpeg failure includes its last diagnostics and removes partial output', async (t) => {
+test('an ffmpeg failure does not put its output into the error or leave partial sound', async (t) => {
   const { file, dir } = await episode(t);
   await assert.rejects(
     speak('News.', file, {
@@ -207,18 +207,13 @@ test('ffmpeg failure includes its last diagnostics and removes partial output', 
           assert.equal(readFileSync(input, 'utf8'), 'sound');
           writeFileSync(output, 'partial');
           child.emit('exit', 1, null);
-          stderr.end(`${'banner\n'.repeat(10)}${input}: bad filter\nconversion failed\n`);
+          stderr.end(`${'banner\n'.repeat(10)}${input}: private\n`);
           child.emit('close', 1, null);
         });
         return child;
       },
     }),
-    (error: Error) => {
-      assert.match(error.message, /in\.mp3: bad filter\nconversion failed$/);
-      assert.ok(!error.message.includes(dir));
-      assert.equal(error.message.split('\n').length, 6);
-      return true;
-    },
+    { message: 'speak: ffmpeg failed (1)' },
   );
   assert.deepEqual(await readdir(dir), []);
 });
