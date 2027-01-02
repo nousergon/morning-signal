@@ -59,8 +59,12 @@ def check_episode_fresh(
     date_str: str,
     edition: str,
     max_age_hours: float = 6.0,
+    url: str | None = None,
 ) -> datetime:
     """Return the episode's S3 ``LastModified`` when present + fresh; raise otherwise.
+
+    ``url`` is the sound's own address, as :func:`check_feed_delivers` returns it: the TypeScript
+    version's names can't be made from the day.
 
     Raises :class:`EpisodeMissing` when the object does not exist and
     :class:`EpisodeStale` when it exists but is older than ``max_age_hours``.
@@ -70,6 +74,8 @@ def check_episode_fresh(
     bucket = config["s3_bucket"]
     region = config.get("s3_region", "us-west-2")
     key = episode_key(config, date_str, edition)
+    if url:
+        key = f"{key.rpartition('/')[0]}/{url.rpartition('/')[2]}"
     s3 = _aws._aws_client("s3", region_name=region)
 
     try:
