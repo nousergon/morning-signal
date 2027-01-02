@@ -125,6 +125,18 @@ def test_cli_watchdog_exits_zero_when_present(aws_env, _stub_bootstrap):
 
 
 @mock_aws
+@pytest.mark.parametrize("max_age, code", [("24", 0), ("-1", 1)])
+def test_cli_watchdog_judges_the_sound_that_the_typescript_version_named(aws_env, _stub_bootstrap, max_age, code):
+    from typer.testing import CliRunner
+    from morning_signal.cli import app
+
+    _put_episode("2026-06-10", "am-0123456789abcdef")
+    _put_feed("2026-06-10", "am-0123456789abcdef")
+    result = CliRunner().invoke(app, ["watchdog", "--max-age-hours", max_age])
+    assert result.exit_code == code, result.output
+
+
+@mock_aws
 def test_cli_watchdog_exits_one_when_fresh_mp3_is_not_in_the_feed(aws_env, _stub_bootstrap):
     """A fresh MP3 behind an old feed is undelivered (alpha-engine-config-I12901)."""
     from typer.testing import CliRunner
