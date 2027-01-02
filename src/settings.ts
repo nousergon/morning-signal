@@ -52,6 +52,11 @@ const llm = z
   })
   .pipe(z.strictObject({ provider: z.literal('krepis-agent'), model: text }));
 
+const searches = z
+  .array(z.strictObject({ name: text, query: text }))
+  .min(1)
+  .refine((list) => new Set(list.map(({ name }) => name)).size === list.length, 'Two searches have the same name');
+
 const schema = shared(
   {
     s3_bucket: text,
@@ -73,11 +78,13 @@ const schema = shared(
     news_context: shared({ s3_bucket: text, s3_key: text }, pythonOnly.news_context),
     prompts: z.strictObject({ weekday: text, weekend: text }),
     llm,
+    searches: z.strictObject({ weekday: searches, weekend: searches }).optional(),
   },
   pythonOnly.root,
 );
 
 export const configVariable = 'MORNING_SIGNAL_CONFIG';
+export const voiceVariable = 'MORNING_SIGNAL_GOOGLE_KEY';
 
 /** Its text can name a key that the schema doesn't know. `known` holds only the schema's own keys. */
 export class SettingsError extends Error {

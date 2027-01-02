@@ -1,9 +1,15 @@
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { z } from 'zod';
 import { type askModel, ConnectorError, modelName } from './ask.ts';
 import { BucketError, type bucket } from './bucket.ts';
 import { episodeDay } from './day.ts';
-import { countWords, news, writeScript } from './script.ts';
-import { configVariable, SettingsError, settings } from './settings.ts';
+import { publishTrial } from './publish.ts';
+import { countWords, format, news, writeScript } from './script.ts';
+import type { Search, search } from './search.ts';
+import { configVariable, SettingsError, settings, voiceVariable } from './settings.ts';
+import { VoiceError } from './voice.ts';
 
 type Store = Pick<ReturnType<typeof bucket>, 'read'>;
 
@@ -11,21 +17,42 @@ export type Parts = {
   clock: () => Date;
   readFile: (path: string | undefined) => string;
   buckets: (region: string) => (name: string) => Store;
+  search: (searches: readonly Search[], day: ReturnType<typeof episodeDay>) => ReturnType<typeof search>;
   ask: typeof askModel;
   print: (script: string) => void | Promise<void>;
   log: (line: string) => void;
 };
 
-type Line = { outcome: 'ok' | 'warning' | 'error'; why?: string; day?: string; words?: number; model?: string };
+type Settings = ReturnType<typeof settings>;
+
+/** With it, a run makes the sound too and puts the episode into the trial's feed. */
+export type Trial = {
+  bucket: (region: string, name: string) => ReturnType<typeof bucket>;
+  voiceKey: string | undefined;
+  speak: (script: string, file: string, config: Settings, key: string) => Promise<number>;
+};
+
+type Line = {
+  outcome: 'ok' | 'warning' | 'degraded' | 'error';
+  why?: string;
+  day?: string;
+  words?: number;
+  model?: string;
+  parts?: number;
+  bytes?: number;
+  found?: number;
+  empty?: string[];
+  failed?: string[];
+};
 
 const choiceSchema = z.object({ model: z.string().regex(modelName) });
 
-// An outside part's error can hold a secret, so its text stops here. A BucketError has none.
+// An outside part's error can hold a secret, so its text stops here. These three have none in theirs.
 async function outside<T>(what: string, call: () => T | Promise<T>): Promise<T> {
   try {
     return await call();
   } catch (error) {
-    if (error instanceof BucketError) throw error;
+    if ([BucketError, VoiceError, SettingsError].some((known) => error instanceof known)) throw error;
     throw new Error(`${what} failed`);
   }
 }
@@ -55,8 +82,28 @@ async function readJson(open: (name: string) => Store, name: string, key: string
   }
 }
 
-/** Writes today's script and prints it. Returns whether it did; the log's last line says why not. */
-export async function run(parts: Parts, options: { settings: string | undefined }): Promise<boolean> {
+async function makeSound(speak: (file: string) => Promise<number>) {
+  const folder = await outside('temporary folder', () => mkdtemp(join(tmpdir(), 'morning-signal-')));
+  try {
+    const file = join(folder, 'episode.mp3');
+    const count = await outside('voice', () => speak(file));
+    return { count, mp3: await outside('read sound', () => readFile(file)) };
+  } finally {
+    await outside('remove temporary folder', () => rm(folder, { recursive: true, force: true }));
+  }
+}
+
+/**
+ * Writes today's script and prints it, or publishes the whole episode as a trial.
+ * Returns whether it did; the log's last line says why not.
+ */
+export async function run(
+  parts: Parts,
+  options: { settings: string | undefined; trial?: Trial | undefined },
+): Promise<boolean> {
+  const { trial } = options;
+  let failed: string | undefined; // The innermost step that did, for the steps around it.
+
   async function step<T>(name: string, work: (line: Line) => T | Promise<T>): Promise<T> {
     const start = parts.clock().getTime();
     const line: Line = { outcome: 'ok' };
@@ -64,7 +111,8 @@ export async function run(parts: Parts, options: { settings: string | undefined 
       return await work(line);
     } catch (error) {
       line.outcome = 'error';
-      line.why = reason(error);
+      line.why = failed ?? reason(error);
+      failed ??= `${name}: ${line.why}`;
       throw error;
     } finally {
       const { outcome, ...rest } = line;
@@ -73,17 +121,7 @@ export async function run(parts: Parts, options: { settings: string | undefined 
     }
   }
 
-  try {
-    const config = await step('settings', async () =>
-      settings(await outside(`read ${configVariable}`, () => parts.readFile(options.settings))),
-    );
-
-    const today = await step('day', async (line) => {
-      const day = episodeDay(await outside('clock', parts.clock));
-      line.day = day.day;
-      return day;
-    });
-
+  async function writeToday(config: Settings, today: ReturnType<typeof episodeDay>) {
     const { open, digest } = await step('news', async (line) => {
       const open = await outside('connect', () => parts.buckets(config.s3_region));
       const input = await readJson(open, config.news_context.s3_bucket, config.news_context.s3_key);
@@ -92,6 +130,20 @@ export async function run(parts: Parts, options: { settings: string | undefined 
       line.words = countWords(digest);
       return { open, digest };
     });
+
+    const searches = config.searches?.[today.kind];
+    const found =
+      searches &&
+      (await step('search', async (line) => {
+        const { sections, empty, failed } = await outside('search', () => parts.search(searches, today));
+        line.found = Object.keys(sections).length;
+        line.empty = empty;
+        line.failed = failed;
+        // A shorter episode is better than none.
+        if (failed.length > searches.length / 2) line.outcome = 'degraded';
+        return format(sections);
+      }));
+    const input = [digest, found].filter(Boolean).join('\n\n');
 
     const model = await step('model', async (line) => {
       let name = config.llm.model;
@@ -111,13 +163,49 @@ export async function run(parts: Parts, options: { settings: string | undefined 
       return name;
     });
 
-    await step('script', async (line) => {
+    return step('script', async (line) => {
       line.model = model;
       const ask = (system: string, user: string) => parts.ask(model)(system, user);
-      const script = await writeScript(ask, config.prompts[today.kind], today, digest);
+      const script = await writeScript(ask, config.prompts[today.kind], today, input);
       line.words = countWords(script);
-      await outside('print', () => parts.print(script));
+      if (!trial) await outside('print', () => parts.print(script));
+      return script;
     });
+  }
+
+  async function work(whole: Line) {
+    const config = await step('settings', async () =>
+      settings(await outside(`read ${configVariable}`, () => parts.readFile(options.settings))),
+    );
+
+    const today = await step('day', async (line) => {
+      const day = episodeDay(await outside('clock', parts.clock));
+      line.day = day.day;
+      return day;
+    });
+
+    if (!trial) return writeToday(config, today);
+
+    const store = await outside('open bucket', () => trial.bucket(config.s3_region, config.s3_bucket));
+    const made = await publishTrial(store, config, { date: today.day, edition: 'am' }, async () => {
+      const key = trial.voiceKey?.trim();
+      if (!key) throw new SettingsError(voiceVariable); // Before a model is asked, so it costs nothing.
+      const script = await writeToday(config, today);
+      whole.words = countWords(script);
+      const mp3 = await step('voice', async (line) => {
+        const { count, mp3 } = await makeSound((file) => trial.speak(script, file, config, key));
+        line.parts = count;
+        line.bytes = whole.bytes = mp3.length;
+        return mp3;
+      });
+      return { generated_at: parts.clock().toISOString(), title: null, script, mp3 };
+    });
+    if (!made) whole.why = 'made already';
+  }
+
+  try {
+    // A trial has a last line for the whole of it. A draft has its script.
+    await (trial ? step('trial', work) : work({ outcome: 'ok' }));
     return true;
   } catch {
     return false; // The failed step has logged its reason.

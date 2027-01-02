@@ -232,10 +232,28 @@ test('damaged archive data names the key without exposing contents or replacing 
     'private',
     '{}',
     String(store.objects.get(record)).replace('trial-2028-03-05', 'trial-2028-03-04'),
+    String(store.objects.get(record)).replace('.mp3', '-private.mp3'),
+    String(store.objects.get(record)).replace('trial-2028-03-05-am-', ''),
+    String(store.objects.get(record)).replace('trial-2028-03-05', 'private-trial-2028-03-05'),
   ]) {
     store.objects.set(record, bad);
     await assert.rejects(publish(store, settings, tomorrow, sound), { message: `Invalid episode in ${record}` });
     assert.equal(store.objects.get(rss), original);
+  }
+});
+
+test('a file that does not belong into the archive stops the run without its name in the error', async () => {
+  for (const key of [
+    'private',
+    'private.json',
+    '2028-02-31-am.json',
+    '2028-03-05-xm.json',
+    '2028-03-05-am.json.json',
+  ]) {
+    const store = memory();
+    store.objects.set(`trial/${key}`, '{}');
+    await assert.rejects(publish(store, settings, episode, sound), { message: 'Unknown file in trial/' });
+    assert.deepEqual(store.writes, []);
   }
 });
 

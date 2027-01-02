@@ -1,10 +1,14 @@
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { SSMClient } from '@aws-sdk/client-ssm';
 import { askModel } from './ask.ts';
-import { bucket, connect } from './bucket.ts';
+import { access, bucket, connect } from './bucket.ts';
 import { episodeDay } from './day.ts';
-import { run } from './run.ts';
-import { configVariable, SettingsError, settings } from './settings.ts';
+import { googleToken } from './google.ts';
+import { run, type Trial } from './run.ts';
+import { search } from './search.ts';
+import { configVariable, SettingsError, settings, voiceVariable } from './settings.ts';
+import { speak } from './voice.ts';
 
 function readFile(path = '') {
   return new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(path));
@@ -31,7 +35,23 @@ function dryRun() {
   }
 }
 
-function draft() {
+function trial(): Trial {
+  const role = process.env.MORNING_SIGNAL_RUNNER_ROLE_ARN;
+  const parameters = process.env.MORNING_SIGNAL_SSM_REGION || 'us-east-1'; // As the Python version reads it.
+  return {
+    bucket: (region, name) => bucket(connect(region, role), name),
+    voiceKey: process.env[voiceVariable],
+    speak: (script, file, { tts }, key) =>
+      speak(script, file, {
+        languageCode: tts.google_language,
+        name: tts.google_voice,
+        speed: tts.speed,
+        token: googleToken(new SSMClient(access(parameters, role)), key),
+      }),
+  };
+}
+
+function make(trial?: Trial) {
   return run(
     {
       clock: () => new Date(),
@@ -39,6 +59,11 @@ function draft() {
       buckets: (region) => {
         const client = connect(region, process.env.MORNING_SIGNAL_RUNNER_ROLE_ARN);
         return (name) => bucket(client, name);
+      },
+      search: (searches, day) => {
+        const { KREPIS_ROUTER_URL: router, KREPIS_ROUTER_KEY: key } = process.env;
+        if (!router || !key) throw new SettingsError('KREPIS_ROUTER_URL and KREPIS_ROUTER_KEY');
+        return search(searches, day, { router, key, fetch });
       },
       ask: askModel,
       print: (script) =>
@@ -48,7 +73,7 @@ function draft() {
         }),
       log: (line) => console.error(line),
     },
-    { settings: process.env[configVariable] },
+    { settings: process.env[configVariable], trial },
   );
 }
 
@@ -59,7 +84,9 @@ if (args.length === 0) {
 } else if (args.length === 1 && args[0] === '--version') {
   console.log('morning-signal, the TypeScript version');
 } else if (args.length === 1 && args[0] === '--draft') {
-  if (!(await draft())) process.exitCode = 1;
+  if (!(await make())) process.exitCode = 1;
+} else if (args.length === 1 && args[0] === '--trial') {
+  if (!(await make(trial()))) process.exitCode = 1;
 } else {
   const failure = args.length === 1 && args[0] === '--dry-run' ? dryRun() : 'options';
   console.log(JSON.stringify({ step: failure ?? 'dry-run', outcome: failure ? 'error' : 'ok' }));
