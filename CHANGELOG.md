@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2027-01-01
+
+### Added
+
+- **The TypeScript version can make a whole episode, as a trial beside the show.** `morning-signal-next --trial` takes the day's digest, searches the news for each entry of the new optional setting `searches`, writes the script, makes the sound, and publishes it in a feed of its own, `episodes/trial-feed.xml`. It never touches the show's feed or `archive/`, and never replaces an episode that it has published. `--draft` prints the script only. It needs Linux, Node.js 24 and the settings file that `MORNING_SIGNAL_CONFIG` names.
+- The Python version accepts the setting `searches` and does not use it, because both versions read one file.
+
+`morning-signal`, the Python version, still makes the show, and nothing changes for it.
+
 ## [0.4.2] - 2027-01-01
 
 ### Added

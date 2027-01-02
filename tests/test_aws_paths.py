@@ -543,7 +543,7 @@ def test_config_file_leaves_only_the_secrets_to_fetch(fresh_ge_module, aws_env, 
     settings = {
         "s3_bucket": "b", "base_url": "https://b", "podcast": {"title": "t", "description": "d"}, "tts": {},
         "llm": "x:y", "prompts": {"weekday": "monday\n", "weekend": "saturday\n"},
-        "news_context": {"enabled": True, "s3_bucket": "n"},
+        "news_context": {"enabled": True, "s3_bucket": "n"}, "searches": {"weekday": [], "weekend": []},
     }
     path = tmp_path / "settings.yaml"
     path.write_text(json.dumps(settings))
