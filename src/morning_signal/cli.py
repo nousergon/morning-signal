@@ -360,7 +360,7 @@ def watchdog(
         return
 
     try:
-        # First the feed: it is what subscribers read (alpha-engine-config-I12901), and it names the MP3.
+        # First the feed: it is what subscribers read, and it names the MP3.
         url = check_feed_delivers(config, date, edition)
         last_modified = check_episode_fresh(
             config, date, edition, max_age_hours=max_age_hours, url=url
