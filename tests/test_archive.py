@@ -137,6 +137,23 @@ def test_of_two_machines_that_make_one_day_the_later_take_wins_on_both(env, monk
 
 
 @mock_aws
+def test_an_episode_of_the_typescript_version_keeps_its_sound_and_place_in_the_feed(env, monkeypatch):  # noqa: F811
+    ge, _, calls = env
+    s3 = _bucket()
+    name = f"{STEM}-0123456789abcdef.mp3"
+    episode = {"date": DATE, "edition": "am", "generated_at": "2026-05-14T12:00:00Z", "title": None,
+               "script": "Made by the other version.", "script_file": f"{STEM}.md", "audio_file": name, "audio_bytes": 5}
+    s3.put_object(Bucket=BUCKET, Key=f"episodes/{name}", Body=b"sound")
+    s3.put_object(Bucket=BUCKET, Key=f"archive/{STEM}.json", Body=json.dumps(episode).encode())
+    _run(ge, monkeypatch, "--publish-only")
+    _run(ge, monkeypatch)
+    assert calls == []
+    feed = s3.get_object(Bucket=BUCKET, Key="feed.xml")["Body"].read().decode()
+    assert f'episodes/{name}" length="5"' in feed
+    assert (_config.EPISODES_DIR / name).read_bytes() == b"sound"
+
+
+@mock_aws
 def test_an_archive_that_cannot_be_read_stops_the_run_before_it_pays(env, monkeypatch):  # noqa: F811
     ge, _, calls = env  # no bucket at all
     with pytest.raises(Exception, match="NoSuchBucket"):

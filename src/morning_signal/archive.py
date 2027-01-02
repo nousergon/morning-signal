@@ -99,8 +99,13 @@ def restore(config: dict) -> None:
     # The feed names the size of the audio, so a copy of another size is a damaged one.
     audios = _have(s3, bucket, f"{prefix}episodes/", ".mp3")
     for metadata in shown_episodes(config, _config.EPISODES_DIR)[0]:
-        audio, listed = metadata.with_suffix(".mp3"), audios.get(metadata.stem)
-        if not listed or not _take(_local(metadata))[1]:  # the bucket's audio is of a published take
+        episode = _local(metadata)
+        if not episode or not _take(episode)[1]:  # the bucket's audio is of a published take
+            continue
+        # By the name in the entry: the TypeScript version names a sound after its content.
+        audio = _config.EPISODES_DIR / Path(episode["audio_file"]).name
+        listed = audios.get(audio.stem)
+        if not listed:
             continue
         if not audio.exists() or audio.stat().st_size != listed["Size"]:
             part = audio.with_name(f".{audio.name}.tmp")

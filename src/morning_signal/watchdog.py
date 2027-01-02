@@ -30,6 +30,7 @@ failure is this watchdog (+ its alert), not the generate process itself.
 from __future__ import annotations
 
 import logging
+import re
 from datetime import datetime, timezone
 
 from morning_signal import aws as _aws
@@ -147,8 +148,9 @@ def check_feed_delivers(config: dict, date_str: str, edition: str) -> str:
     for item in root.iter("item"):
         enc = item.find("enclosure")
         url = enc.get("url", "") if enc is not None else ""
-        if url.endswith("/" + ekey):
-            enclosure_url = url
+        # The TypeScript version puts 16 digits of the content's hash behind the name.
+        if own := re.search(rf"/({re.escape(ekey.removesuffix('.mp3'))}(-[0-9a-f]{{16}})?\.mp3)$", url):
+            enclosure_url, ekey = url, own[1]
             break
     if enclosure_url is None:
         raise FeedUndelivered(
