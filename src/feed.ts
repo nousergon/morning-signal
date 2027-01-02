@@ -100,6 +100,7 @@ export function feed(settings: Settings, episodes: readonly Entry[], now: Date |
 }
 
 const parser = new XMLParser({
+  ignoreAttributes: false,
   parseTagValue: false,
   trimValues: false,
   htmlEntities: true, // Decode numeric character references in GUIDs.
@@ -127,7 +128,8 @@ function checkReferences(text: string): void {
   }
 }
 
-function guids(text: string): string[] {
+/** Each item's GUID, with the size of its sound. */
+function items(text: string): [string, number][] {
   try {
     if (invalidCharacter.test(text)) throw new Error();
     checkReferences(text);
@@ -136,20 +138,26 @@ function guids(text: string): string[] {
     const channel = document.rss.channel;
     if (typeof channel === 'string' && !channel.trim()) return [];
     if (typeof channel !== 'object' || Array.isArray(channel)) throw new Error();
-    return (channel.item ?? []).map(({ guid }: { guid: unknown }) => {
+    return (channel.item ?? []).map(({ guid, enclosure }: { guid: unknown; enclosure?: { '@_length'?: string } }) => {
       if (typeof guid !== 'string' || !guid.trim()) throw new Error();
-      return guid;
+      const size = enclosure?.['@_length'] ?? '0';
+      if (!/^\d+$/.test(size)) throw new Error();
+      return [guid, Number(size)];
     });
   } catch {
     throw new Error('Cannot read RSS feed');
   }
 }
 
+/** The live feed's episodes that `made` lacks, or has with a smaller sound: one that was cut off later. */
 export function lost(live: string, made: string, limit: number): string[] {
-  const before = guids(live);
-  const after = new Set(guids(made));
-  const lastShared = before.findLastIndex((guid) => after.has(guid));
+  const before = items(live);
+  const after = new Map(items(made));
+  const lastShared = before.findLastIndex(([guid]) => after.has(guid));
   // Only the tail beyond a known shared episode can age out of a full feed.
   const end = after.size === limit && lastShared >= 0 ? lastShared + 1 : before.length;
-  return before.slice(0, end).filter((guid) => !after.has(guid));
+  return before
+    .slice(0, end)
+    .filter(([guid, size]) => (after.get(guid) ?? -1) < size)
+    .map(([guid]) => guid);
 }

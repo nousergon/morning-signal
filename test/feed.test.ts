@@ -94,6 +94,14 @@ test('a full feed may drop only episodes after the last shared GUID in live orde
   assert.deepEqual(lost(live, rss('new'), 1), ['b', 'c', 'a']);
 });
 
+test('a sound that was cut off since it went live cannot pass for the same episode', () => {
+  const sized = (length: string) => rss('a').replace('</item>', `<enclosure url="a.mp3" length="${length}"/></item>`);
+  assert.deepEqual(lost(sized('10'), sized('9'), 1), ['a']);
+  assert.deepEqual(lost(sized('10'), rss('a'), 1), ['a']);
+  for (const made of ['10', '11']) assert.deepEqual(lost(sized('10'), sized(made), 1), []);
+  assert.throws(() => lost(sized('ten'), sized('10'), 1), /Cannot read RSS feed/);
+});
+
 test('unreadable live XML or a missing GUID cannot pass as an empty feed', () => {
   for (const live of [
     '',
