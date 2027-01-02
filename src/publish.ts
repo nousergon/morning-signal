@@ -136,7 +136,8 @@ async function write(
  * comes after its sound, and the feed after the entry. So with an entry only the feed can be behind, and is repaired
  * here. When an entry or a recording is gone or damaged, this throws before `make`.
  *
- * Until it ends every other run on this machine is refused, so that nobody pays twice.
+ * Until it ends every other run on this machine is refused, so that nobody pays twice. The Python version takes the
+ * same name (alone.py), which is why it must not change.
  */
 export async function publish(
   place: Place,
