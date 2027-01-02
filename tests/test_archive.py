@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 import shutil
+from pathlib import Path
 
 import pytest
 from moto import mock_aws
 
+from morning_signal import archive
 from morning_signal import config as _config
 from morning_signal.publish import FeedLoss
 from tests.test_publish_checkpoint import BUCKET, DATE, STEM, _bucket, _run, env  # noqa: F401
@@ -134,6 +136,37 @@ def test_of_two_machines_that_make_one_day_the_later_take_wins_on_both(env, monk
     assert f'length="{len(audio)}"' in s3.get_object(Bucket=BUCKET, Key="feed.xml")["Body"].read().decode()
     kept = json.loads(s3.get_object(Bucket=BUCKET, Key=f"archive/{STEM}.json")["Body"].read())
     assert kept["script"].startswith("Take of the other" if other_is_later else "Own take")
+
+
+@mock_aws
+def test_an_episode_of_the_typescript_version_keeps_its_sound_and_place_in_the_feed(env, monkeypatch):  # noqa: F811
+    ge, _, calls = env
+    s3 = _bucket()
+    name = f"{STEM}-0123456789abcdef.mp3"
+    episode = {"date": DATE, "edition": "am", "generated_at": "2026-05-14T12:00:00Z", "title": None,
+               "script": "Made by the other version.", "script_file": f"{STEM}.md", "audio_file": name, "audio_bytes": 5}
+    s3.put_object(Bucket=BUCKET, Key=f"episodes/{name}", Body=b"sound")
+    s3.put_object(Bucket=BUCKET, Key=f"archive/{STEM}.json", Body=json.dumps(episode).encode())
+    _run(ge, monkeypatch, "--publish-only")
+    _run(ge, monkeypatch)
+    assert calls == []
+    feed = s3.get_object(Bucket=BUCKET, Key="feed.xml")["Body"].read().decode()
+    assert f'episodes/{name}" length="5"' in feed
+    assert (_config.EPISODES_DIR / name).read_bytes() == b"sound"
+
+
+@mock_aws
+@pytest.mark.parametrize("name", [f"{STEM}.json", "2026-05-13-am.mp3", f"{STEM}-0123456789abcdef.mp3.mp3"])
+def test_a_wrong_sound_name_in_the_archive_writes_over_no_other_file(env, name):  # noqa: F811
+    s3 = _bucket()
+    episode = {"date": DATE, "edition": "am", "generated_at": "2026-05-14T12:00:00Z", "title": None,
+               "script": "Made.", "audio_file": name}
+    s3.put_object(Bucket=BUCKET, Key=f"archive/{STEM}.json", Body=json.dumps(episode).encode())
+    for stem in (Path(name).stem, STEM):
+        s3.put_object(Bucket=BUCKET, Key=f"episodes/{stem}.mp3", Body=b"sound")
+    archive.restore({"s3_bucket": BUCKET, "s3_region": "us-east-1"})
+    assert [path.name for path in _config.EPISODES_DIR.iterdir()] == [f"{STEM}.json"]
+    assert json.loads((_config.EPISODES_DIR / f"{STEM}.json").read_text())["audio_file"] == name
 
 
 @mock_aws
