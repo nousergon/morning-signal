@@ -7,7 +7,7 @@ const ignored = z.unknown().optional();
 // Keys used only by the Python reader in morning_signal/config.py.
 const pythonOnly = {
   root: {
-    s3_prefix: ignored,
+    s3_prefix: z.literal('').optional(), // This version writes at the bucket's root only.
     fallback_llm: ignored,
     max_tokens: ignored,
     web_search_max_uses: ignored,
@@ -25,8 +25,7 @@ const pythonOnly = {
       .optional(),
     required_search_topics_fatal: ignored,
     required_search_topics_recover: ignored,
-    skip_dates: ignored,
-    schedule: z.strictObject({ enabled: ignored, s3_bucket: ignored, s3_key: ignored }).nullish(),
+    skip_dates: z.array(z.never()).nullish(), // It has no days off.
     notifications: z.strictObject({ enabled: ignored, telegram_message_thread_id: ignored }).nullish(),
   },
   tts: { engine: ignored, polly_voice: ignored, polly_engine: ignored, google_max_sentence_chars: ignored },
@@ -78,6 +77,8 @@ const schema = shared(
     news_context: shared({ s3_bucket: text, s3_key: text }, pythonOnly.news_context),
     prompts: z.strictObject({ weekday: text, weekend: text }),
     llm,
+    // Special days and days off, which only the Python version knows. The show refuses it, the trial doesn't mind.
+    schedule: z.strictObject({ enabled: z.boolean().optional(), s3_bucket: ignored, s3_key: ignored }).nullish(),
     searches: z.strictObject({ weekday: searches, weekend: searches }).optional(),
   },
   pythonOnly.root,

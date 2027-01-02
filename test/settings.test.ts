@@ -32,13 +32,22 @@ test('accepts the shared file without passing Python-only keys to the show', () 
     required_search_topics: [{ name: 'Boats', keywords: ['ship'], min_matches: 1, editions: ['am'] }],
     required_search_topics_fatal: false,
     required_search_topics_recover: true,
-    skip_dates: ['2028-03-07'],
+    skip_dates: [],
     schedule: { enabled: false, s3_bucket: '', s3_key: '' },
     notifications: { enabled: false, telegram_message_thread_id: null },
     tts: { ...config.tts, engine: 'google', polly_voice: '', polly_engine: '', google_max_sentence_chars: 400 },
     news_context: { ...config.news_context, enabled: true, required: true },
   };
-  assert.deepEqual(settings(stringify(shared)), { ...config, llm });
+  assert.deepEqual(settings(stringify(shared)), { ...config, llm, schedule: shared.schedule });
+});
+
+test('refuses a folder or days off, which it would pass over without a word', () => {
+  for (const [key, value] of [
+    ['s3_prefix', 'boats'],
+    ['skip_dates', ['2028-03-07']],
+  ] as const) {
+    assert.throws(() => settings(stringify({ ...config, [key]: value })), { message: RegExp(`^${key}`) });
+  }
 });
 
 test('refuses a misspelt key by name without including its value', () => {

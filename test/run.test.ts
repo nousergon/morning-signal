@@ -275,6 +275,10 @@ test('a trial does not miss its feed, print the script or leave its temporary fo
 test("the show's run does not end without its feed, and a second one does not pay again", async () => {
   const { trial, objects } = trialParts();
   const show = { ...trial, place: 'show' } as const;
+  const schedule = { enabled: true };
+  const refused = await draft({}, {}, show, { schedule }); // It would pass over the days off in there.
+  assert.deepEqual([refused.done, refused.lines.at(-1).why], [false, 'settings: invalid setting: schedule.enabled']);
+  assert.equal((await draft({}, {}, trial, { schedule })).done, true);
   const { done, lines } = await draft({}, {}, show);
   assert.equal(done, true);
   assert.deepEqual(lines.at(-1), { step: 'show', outcome: 'ok', seconds: 0, words: 504, bytes: 14 });

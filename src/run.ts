@@ -175,9 +175,11 @@ export async function run(
   }
 
   async function work(whole: Line) {
-    const config = await step('settings', async () =>
-      settings(await outside(`read ${configVariable}`, () => parts.readFile(options.settings))),
-    );
+    const config = await step('settings', async () => {
+      const config = settings(await outside(`read ${configVariable}`, () => parts.readFile(options.settings)));
+      if (publication?.place === 'show' && config.schedule?.enabled) throw new SettingsError('schedule.enabled');
+      return config;
+    });
 
     const today = await step('day', async (line) => {
       const day = episodeDay(await outside('clock', parts.clock));

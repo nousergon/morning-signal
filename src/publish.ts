@@ -136,7 +136,8 @@ async function write(
  * comes after its sound, and the feed after the entry. So with an entry only the feed can be behind, and is repaired
  * here. When an entry or a recording is gone or damaged, this throws before `make`.
  *
- * Until it ends every other run on this machine is refused, so that nobody pays twice.
+ * Until it ends every other run of this version on this machine is refused, so that nobody pays twice. One machine makes
+ * the show, with one version: two that meet would both pay, and the second to write its entry stops there.
  */
 export async function publish(
   place: Place,
