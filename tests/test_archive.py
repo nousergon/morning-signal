@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import socket
 from pathlib import Path
 
 import pytest
@@ -228,3 +229,16 @@ def test_a_waiting_take_never_gets_the_audio_of_the_published_one(env, monkeypat
     path.with_suffix(".mp3").unlink()
     _run(ge, monkeypatch)
     assert calls == ["llm", "tts"] * 2  # made again, not published with the wrong voice
+
+
+@mock_aws
+def test_a_run_beside_another_one_of_either_version_stops_before_it_pays(env, monkeypatch):  # noqa: F811
+    ge, _, calls = env
+    _bucket()
+    with socket.socket(socket.AF_UNIX) as other:
+        other.bind(f"\0morning-signal {BUCKET}/feed.xml")  # as src/publish.ts names it
+        with pytest.raises(RuntimeError, match="another run is at work"):
+            _run(ge, monkeypatch)
+    assert calls == []
+    _run(ge, monkeypatch)
+    assert calls != []
