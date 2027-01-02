@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.1] - 2027-01-02
+
+### Fixed
+
+- The TypeScript version reads the day's news from a bucket in another region than the podcast's. Before, every episode of it stopped there.
+
 ## [0.6.0] - 2027-01-02
 
 ### Added
