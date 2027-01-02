@@ -4,10 +4,10 @@ import { z } from 'zod';
 const text = z.string().regex(/\S/);
 const ignored = z.unknown().optional();
 
-// Keys used only by the Python reader in morning_signal/config.py.
+// Keys used only by the Python reader in morning_signal/config.py. Two of them have to be empty here.
 const pythonOnly = {
   root: {
-    s3_prefix: ignored,
+    s3_prefix: z.literal('').optional(), // This version writes at the bucket's root only.
     fallback_llm: ignored,
     max_tokens: ignored,
     web_search_max_uses: ignored,
@@ -25,7 +25,7 @@ const pythonOnly = {
       .optional(),
     required_search_topics_fatal: ignored,
     required_search_topics_recover: ignored,
-    skip_dates: ignored,
+    skip_dates: z.array(z.never()).nullish(), // It has no days off.
     schedule: z.strictObject({ enabled: ignored, s3_bucket: ignored, s3_key: ignored }).nullish(),
     notifications: z.strictObject({ enabled: ignored, telegram_message_thread_id: ignored }).nullish(),
   },
