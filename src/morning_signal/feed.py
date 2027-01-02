@@ -21,6 +21,11 @@ def _has_audio(metadata: Path) -> bool:
         return True  # damaged: it keeps its place, so that its loss is seen
 
 
+def is_sound_of(stem: str, name: str) -> bool:
+    """The TypeScript version puts 16 digits of the content's hash behind the episode's name."""
+    return bool(re.fullmatch(re.escape(stem) + r"(-[0-9a-f]{16})?\.mp3", name))
+
+
 def shown_episodes(config: dict, episodes_dir: Path) -> tuple[list[Path], str]:
     """The metadata files the feed shows, newest first, and the oldest name its limit keeps.
     A script without audio is no episode, so it takes no place."""

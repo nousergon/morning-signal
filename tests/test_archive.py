@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from pathlib import Path
 
 import pytest
 from moto import mock_aws
@@ -151,6 +152,20 @@ def test_an_episode_of_the_typescript_version_keeps_its_sound_and_place_in_the_f
     feed = s3.get_object(Bucket=BUCKET, Key="feed.xml")["Body"].read().decode()
     assert f'episodes/{name}" length="5"' in feed
     assert (_config.EPISODES_DIR / name).read_bytes() == b"sound"
+
+
+@mock_aws
+@pytest.mark.parametrize("name", [f"{STEM}.json", "2026-05-13-am.mp3", f"{STEM}-0123456789abcdef.mp3.mp3"])
+def test_a_wrong_sound_name_in_the_archive_writes_over_no_other_file(env, name):  # noqa: F811
+    s3 = _bucket()
+    episode = {"date": DATE, "edition": "am", "generated_at": "2026-05-14T12:00:00Z", "title": None,
+               "script": "Made.", "audio_file": name}
+    s3.put_object(Bucket=BUCKET, Key=f"archive/{STEM}.json", Body=json.dumps(episode).encode())
+    for stem in (Path(name).stem, STEM):
+        s3.put_object(Bucket=BUCKET, Key=f"episodes/{stem}.mp3", Body=b"sound")
+    archive.restore({"s3_bucket": BUCKET, "s3_region": "us-east-1"})
+    assert [path.name for path in _config.EPISODES_DIR.iterdir()] == [f"{STEM}.json"]
+    assert json.loads((_config.EPISODES_DIR / f"{STEM}.json").read_text())["audio_file"] == name
 
 
 @mock_aws

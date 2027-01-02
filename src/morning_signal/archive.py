@@ -16,7 +16,7 @@ from pathlib import Path
 
 from morning_signal import config as _config
 from morning_signal.aws import _aws_client
-from morning_signal.feed import shown_episodes
+from morning_signal.feed import is_sound_of, shown_episodes
 
 log = logging.getLogger("morning-signal")
 
@@ -102,10 +102,10 @@ def restore(config: dict) -> None:
         episode = _local(metadata)
         if not episode or not _take(episode)[1]:  # the bucket's audio is of a published take
             continue
-        # By the name in the entry: the TypeScript version names a sound after its content.
+        # By the name in the entry, but only one that can be this episode's: it becomes a local path.
         audio = _config.EPISODES_DIR / Path(episode["audio_file"]).name
         listed = audios.get(audio.stem)
-        if not listed:
+        if not listed or not is_sound_of(metadata.stem, audio.name):
             continue
         if not audio.exists() or audio.stat().st_size != listed["Size"]:
             part = audio.with_name(f".{audio.name}.tmp")
