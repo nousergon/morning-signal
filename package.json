@@ -13,9 +13,9 @@
     "build": "esbuild src/main.ts --bundle --platform=node --target=node24 --format=esm --minify-syntax --outfile=src/morning_signal/app.mjs --log-level=warning --banner:js=\"import{createRequire}from'node:module';const require=createRequire(import.meta.url);\""
   },
   "dependencies": {
-    "@aws-sdk/client-s3": "3.1197.0",
-    "@aws-sdk/client-ssm": "3.1197.0",
-    "@aws-sdk/credential-providers": "3.1197.0",
+    "@aws-sdk/client-s3": "3.1198.0",
+    "@aws-sdk/client-ssm": "3.1198.0",
+    "@aws-sdk/credential-providers": "3.1198.0",
     "fast-xml-parser": "5.12.2",
     "google-auth-library": "11.4.1",
     "openai": "7.82.1",
@@ -24,7 +24,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.12",
-    "@types/node": "^24.0.0",
+    "@types/node": "^26.6.12",
     "esbuild": "0.28.2",
     "typescript": "~7.1.0"
   }
