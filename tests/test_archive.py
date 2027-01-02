@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from moto import mock_aws
 
+from morning_signal import archive
 from morning_signal import config as _config
 from morning_signal.publish import FeedLoss
 from tests.test_publish_checkpoint import BUCKET, DATE, STEM, _bucket, _run, env  # noqa: F401
