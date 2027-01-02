@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { type askModel, ConnectorError, modelName } from './ask.ts';
 import { BucketError, type bucket } from './bucket.ts';
 import { episodeDay } from './day.ts';
-import { publishTrial } from './publish.ts';
+import { publish } from './publish.ts';
 import { countWords, format, news, writeScript } from './script.ts';
 import type { Search, search } from './search.ts';
 import { configVariable, SettingsError, settings, voiceVariable } from './settings.ts';
@@ -187,7 +187,7 @@ export async function run(
     if (!trial) return writeToday(config, today);
 
     const store = await outside('open bucket', () => trial.bucket(config.s3_region, config.s3_bucket));
-    const made = await publishTrial(store, config, { date: today.day, edition: 'am' }, async () => {
+    const made = await publish('trial', store, config, { date: today.day, edition: 'am' }, async () => {
       const key = trial.voiceKey?.trim();
       if (!key) throw new SettingsError(voiceVariable); // Before a model is asked, so it costs nothing.
       const script = await writeToday(config, today);

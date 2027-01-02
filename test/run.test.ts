@@ -242,7 +242,7 @@ function trialParts() {
       },
       size: async (key) => objects.get(key)?.length,
       list: async (prefix) =>
-        [...objects.keys()].filter((key) => key.startsWith(prefix)).map((key) => ({ key, size: 1 })),
+        [...objects].filter(([key]) => key.startsWith(prefix)).map(([key, { length: size }]) => ({ key, size })),
     }),
     speak: async (_script, file) => {
       folders.push(dirname(file));

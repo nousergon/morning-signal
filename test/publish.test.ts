@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { XMLParser } from 'fast-xml-parser';
-import { publishTrial } from '../src/publish.ts';
+import { type Place, publish as publishAt } from '../src/publish.ts';
 import input from './answers/feed-input.json' with { type: 'json' };
 
 const settings = { ...input.settings, s3_bucket: 'harbour' };
@@ -50,7 +50,7 @@ function memory() {
         .filter(([key]) => key.startsWith(prefix))
         .map(([key, body]) => ({ key, size: Buffer.byteLength(body) }));
     },
-    channel() {
+    channel(rss = 'episodes/trial-feed.xml') {
       const parser = new XMLParser({ ignoreAttributes: false, isArray: (tag) => tag === 'item' });
       return parser.parse(String(objects.get(rss)), true).rss.channel;
     },
@@ -64,8 +64,9 @@ function publish(
   to: typeof settings,
   { date, edition, ...text }: Episode,
   mp3: Uint8Array,
+  place: Place = 'trial',
 ) {
-  return publishTrial(store, to, { date, edition }, async () => ({ ...text, mp3 }));
+  return publishAt(place, store, to, { date, edition }, async () => ({ ...text, mp3 }));
 }
 
 test('publishes only the trial audio, plain archive names and playable feed, in order', async () => {
@@ -148,19 +149,19 @@ test('an impossible day is refused before any paid work, and a day brings nothin
   const store = memory();
   const bad = { ...episode, date: '2028-02-31' };
   await assert.rejects(
-    publishTrial(store, settings, bad, async () => assert.fail()),
-    /Invalid trial day/,
+    publishAt('trial', store, settings, bad, async () => assert.fail()),
+    /Invalid day/,
   );
-  await publishTrial(store, settings, tomorrow, async () => ({ ...episode, mp3: sound }));
+  await publishAt('trial', store, settings, tomorrow, async () => ({ ...episode, mp3: sound }));
   assert.equal(store.channel().item[0].title, 'Morning Signal — 2028-03-06 AM');
 });
 
 test('a second run beside the first one is refused before it can pay for anything or write', async () => {
   const store = memory();
-  await publishTrial(store, settings, episode, async () => {
+  await publishAt('trial', store, settings, episode, async () => {
     const other = { ...settings, base_url: `${settings.base_url}/` };
     await assert.rejects(
-      publishTrial(store, other, tomorrow, async () => assert.fail()),
+      publishAt('trial', store, other, tomorrow, async () => assert.fail()),
       /another run is at work/,
     );
     return { ...episode, mp3: sound };
@@ -208,7 +209,7 @@ test('a published episode without its entry or recording stops the run instead o
       await publish(store, settings, episode, sound);
       for (const key of gone) store.objects.delete(key);
       await assert.rejects(
-        publishTrial(store, settings, next, async () => assert.fail()),
+        publishAt('trial', store, settings, next, async () => assert.fail()),
         message,
       );
       assert.deepEqual(store.writes, [audio, record, rss]);
@@ -294,7 +295,25 @@ test('an episode outside the feed limit cannot pass verification', async () => {
   const store = memory();
   await publish(store, settings, tomorrow, sound);
   const limited = { ...settings, feed_max_episodes: 1 };
-  await assert.rejects(publish(store, limited, episode, sound), /omits episode/);
+  await assert.rejects(publish(store, limited, episode, sound), /omits the episode/);
   await publish(store, settings, episode, sound);
-  await assert.rejects(publish(store, limited, episode, sound), /omits episode/);
+  await assert.rejects(publish(store, limited, episode, sound), /omits the episode/);
+});
+
+test('the show and the trial of one day do not touch or count each other', async () => {
+  const store = memory();
+  const made = audio.replace('trial-', '');
+  await publish(store, settings, episode, sound);
+  const trial = new Map(store.objects);
+  store.writes.length = 0;
+  assert.equal(await publish(store, settings, episode, sound, 'show'), true);
+  assert.deepEqual(store.writes, [made, 'archive/2028-03-05-am.json', 'feed.xml']);
+  for (const [key, body] of trial) assert.equal(store.objects.get(key), body);
+  const { title, item } = store.channel('feed.xml');
+  assert.deepEqual(
+    [title, item.map(({ guid }: { guid: string }) => guid)],
+    [settings.podcast.title, [`${settings.base_url}/${made}`]],
+  );
+  assert.equal(await publish(store, settings, episode, Uint8Array.of(4), 'show'), false);
+  assert.equal(store.writes.length, 3);
 });
