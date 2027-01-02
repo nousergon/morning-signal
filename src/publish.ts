@@ -8,7 +8,7 @@ import { feed, lost, published } from './feed.ts';
 type Store = ReturnType<typeof bucket>;
 type Settings = Parameters<typeof feed>[0];
 
-/** The show itself, or the trial beside it. They share the bucket and nothing in it. */
+/** The show itself, or the trial beside it. They share the bucket and no file in it. */
 export type Place = 'show' | 'trial';
 const places = {
   show: { archive: 'archive/', sound: '', feedKey: 'feed.xml', title: '' },
