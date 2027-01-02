@@ -37,15 +37,16 @@ function dryRun() {
 
 function trial(): Trial {
   const role = process.env.MORNING_SIGNAL_RUNNER_ROLE_ARN;
+  const parameters = process.env.MORNING_SIGNAL_SSM_REGION || 'us-east-1'; // As the Python version reads it.
   return {
     bucket: (region, name) => bucket(connect(region, role), name),
     voiceKey: process.env[voiceVariable],
-    speak: (script, file, { s3_region, tts }, key) =>
+    speak: (script, file, { tts }, key) =>
       speak(script, file, {
         languageCode: tts.google_language,
         name: tts.google_voice,
         speed: tts.speed,
-        token: googleToken(new SSMClient(access(s3_region, role)), key),
+        token: googleToken(new SSMClient(access(parameters, role)), key),
       }),
   };
 }
