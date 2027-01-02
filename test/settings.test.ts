@@ -50,6 +50,12 @@ test('refuses a misspelt key by name without including its value', () => {
   );
 });
 
+test('refuses two searches of one name, because the second would hide in the first', () => {
+  const stars = { name: 'stars', query: 'news of stars' };
+  const searches = { weekday: [stars, { ...stars, query: 'more stars' }], weekend: [stars] };
+  assert.throws(() => settings(stringify({ ...config, searches })), { message: 'searches.weekday' });
+});
+
 test('refuses a mapping, broken JSON, another provider or a blank model', () => {
   for (const value of [
     llm,

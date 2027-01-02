@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { EpisodeDay } from './day.ts';
 
-type Search = { name: string; query: string };
+export type Search = { name: string; query: string };
 type SearchOptions = { router: string; key: string; fetch: typeof fetch };
 type Item = { title: string; source: string; published: string; excerpt: string };
 

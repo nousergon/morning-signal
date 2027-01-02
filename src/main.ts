@@ -6,6 +6,7 @@ import { access, bucket, connect } from './bucket.ts';
 import { episodeDay } from './day.ts';
 import { googleToken } from './google.ts';
 import { run, type Trial } from './run.ts';
+import { search } from './search.ts';
 import { configVariable, SettingsError, settings, voiceVariable } from './settings.ts';
 import { speak } from './voice.ts';
 
@@ -57,6 +58,11 @@ function make(trial?: Trial) {
       buckets: (region) => {
         const client = connect(region, process.env.MORNING_SIGNAL_RUNNER_ROLE_ARN);
         return (name) => bucket(client, name);
+      },
+      search: (searches, day) => {
+        const { KREPIS_ROUTER_URL: router, KREPIS_ROUTER_KEY: key } = process.env;
+        if (!router || !key) throw new SettingsError('KREPIS_ROUTER_URL and KREPIS_ROUTER_KEY');
+        return search(searches, day, { router, key, fetch });
       },
       ask: askModel,
       print: (script) =>

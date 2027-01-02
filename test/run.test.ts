@@ -24,7 +24,12 @@ const config = {
 const digest = { date: '2028-03-07', sections: { harbour: [{ title: 'Boats are up.' }] } };
 const body = 'Boats are up today. '.repeat(125).trim();
 
-async function draft(files: Record<string, unknown> = {}, changes: Partial<Parts> = {}, trial?: Trial) {
+async function draft(
+  files: Record<string, unknown> = {},
+  changes: Partial<Parts> = {},
+  trial?: Trial,
+  more: Record<string, unknown> = {},
+) {
   const stored: Record<string, unknown> = { 'wire/digest': JSON.stringify(digest), ...files };
   const asked: string[][] = [];
   const printed: string[] = [];
@@ -32,7 +37,7 @@ async function draft(files: Record<string, unknown> = {}, changes: Partial<Parts
   const done = await run(
     {
       clock: () => new Date('2028-03-07T12:00:00Z'),
-      readFile: () => stringify(config),
+      readFile: () => stringify({ ...config, ...more }),
       buckets: () => (name) => ({
         read: async (key) => {
           const value = stored[`${name}/${key}`];
@@ -40,6 +45,7 @@ async function draft(files: Record<string, unknown> = {}, changes: Partial<Parts
           return value as string | undefined;
         },
       }),
+      search: async () => assert.fail('a search without a setting'),
       ask: (model) => async (system, user) => {
         asked.push([model, system, user]);
         return body;
@@ -75,6 +81,29 @@ test("does not ignore the person's choice of model", async () => {
   const { asked, lines } = await draft({ 'show/schedule/model.json': '{"model":"chosen_2.x","note":1}' });
   assert.equal(asked[0]?.[0], 'chosen_2.x');
   assert.equal(lines[3].model, 'chosen_2.x');
+});
+
+test('failed searches do not stop an episode or go unseen, and what was found follows the digest', async () => {
+  const names = ['tides', 'ropes', 'nets', 'sails', 'gulls', 'fog', 'masts', 'crabs'];
+  const weekday = names.map((name) => ({ name, query: `news of ${name}` }));
+  const more = { searches: { weekday, weekend: [{ name: 'stars', query: 'news of stars' }] } };
+  for (const [failed, outcome] of [
+    [names.slice(3), 'degraded'],
+    [names.slice(4), 'ok'],
+  ] as const) {
+    const search: Parts['search'] = async (searches) => {
+      assert.deepEqual(searches, weekday);
+      const tides = [{ title: 'High water.', source: 'harbour.example', published: '2028-03-07', excerpt: 'At noon.' }];
+      return { sections: { tides }, empty: ['ropes'], failed: [...failed] };
+    };
+    const { done, asked, lines } = await draft({}, { search }, undefined, more);
+    assert.equal(done, true);
+    const line = lines.find(({ step }) => step === 'search');
+    assert.deepEqual(line, { step: 'search', outcome, seconds: 0, found: 1, empty: ['ropes'], failed });
+    const expected =
+      '## Harbour\n- Boats are up.\n\n## Tides\n- High water. (harbour.example, 2028-03-07) — At noon.\n\n';
+    assert.ok(asked[0]?.[2]?.includes(expected));
+  }
 });
 
 test('does not stop at, hide or echo a bad model choice', async () => {
