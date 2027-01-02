@@ -170,13 +170,26 @@ test("does not log the secret in the error of opening the podcast's bucket", asy
   });
 });
 
-test('does not exit with 0, or write to standard output, when a draft fails', () => {
-  const result = spawnSync(process.execPath, ['src/main.ts', '--draft'], { env: {}, encoding: 'utf8' });
-  assert.equal(result.status, 1);
-  assert.equal(result.stdout, '');
-  const { seconds, ...line } = JSON.parse(result.stderr);
-  assert.equal(typeof seconds, 'number');
-  assert.deepEqual(line, { step: 'settings', outcome: 'error', why: 'read MORNING_SIGNAL_CONFIG failed' });
+test('does not exit with 0, write to standard output or hide the reason when a draft or a trial fails', () => {
+  const why = 'read MORNING_SIGNAL_CONFIG failed';
+  const settings = { step: 'settings', outcome: 'error', why };
+  for (const [option, expected] of [
+    ['--draft', [settings]],
+    ['--trial', [settings, { step: 'trial', outcome: 'error', why: `settings: ${why}` }]],
+  ] as const) {
+    const result = spawnSync(process.execPath, ['src/main.ts', option], { env: {}, encoding: 'utf8' });
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, '');
+    const lines = result.stderr
+      .trim()
+      .split('\n')
+      .map((text) => JSON.parse(text));
+    for (const line of lines) assert.equal(typeof line.seconds, 'number');
+    assert.deepEqual(
+      lines.map(({ seconds, ...line }) => line),
+      expected,
+    );
+  }
 });
 
 const feedKey = 'episodes/trial-feed.xml';
