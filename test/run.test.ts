@@ -272,7 +272,7 @@ test('a second trial of a day does not pay for model and voice again, but repair
   await draft({}, {}, trial);
   const before = new Map(objects);
   const old = (before.get(feedKey) ?? '').replace(/<item>.*<\/item>/s, '');
-  const stale = (before.get(feedKey) ?? '').replace('length="14"', 'length="13"');
+  const stale = (before.get(feedKey) ?? '').replace('<language>', '<language>old-');
   for (const text of [before.get(feedKey), undefined, old, stale]) {
     if (text === undefined) objects.delete(feedKey);
     else objects.set(feedKey, text);
