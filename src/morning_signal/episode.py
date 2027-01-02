@@ -13,13 +13,14 @@ from pathlib import Path
 from morning_signal import archive as _archive
 from morning_signal import aws as _aws
 from morning_signal import config as _config
+from morning_signal.alone import alone
 from morning_signal.claude import generate_script
 from morning_signal.feed import shown_episodes
 from morning_signal.notify import make_doctor, notify_success
 from morning_signal.schedule_override import load_schedule_override, record_applied
 from morning_signal.publish import publish_to_s3
 from morning_signal.tts import synthesize
-from morning_signal.watchdog import check_feed_delivers
+from morning_signal.watchdog import check_feed_delivers, feed_key
 
 log = logging.getLogger("morning-signal")
 
@@ -380,6 +381,14 @@ def main():
         _dry_run_report(config, args)
         return
 
+    if args.script_only or args.no_publish:
+        _run(config, args)
+    else:
+        with alone(f"morning-signal {config['s3_bucket']}/{feed_key(config)}"):
+            _run(config, args)
+
+
+def _run(config: dict, args: argparse.Namespace) -> None:
     _config.EPISODES_DIR.mkdir(parents=True, exist_ok=True)
     _config.SCRIPTS_DIR.mkdir(parents=True, exist_ok=True)
     _finish_storing()  # what a run that was interrupted has left
