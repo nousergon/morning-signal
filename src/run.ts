@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { type askModel, ConnectorError, modelName } from './ask.ts';
 import { BucketError, type bucket } from './bucket.ts';
 import { episodeDay } from './day.ts';
-import { publish } from './publish.ts';
+import { type Place, publish } from './publish.ts';
 import { countWords, format, news, writeScript } from './script.ts';
 import type { Search, search } from './search.ts';
 import { configVariable, SettingsError, settings, voiceVariable } from './settings.ts';
@@ -25,8 +25,9 @@ export type Parts = {
 
 type Settings = ReturnType<typeof settings>;
 
-/** With it, a run makes the sound too and puts the episode into the trial's feed. */
-export type Trial = {
+/** With it, a run makes the sound too and publishes the episode. */
+export type Publication = {
+  place: Place;
   bucket: (region: string, name: string) => ReturnType<typeof bucket>;
   voiceKey: string | undefined;
   speak: (script: string, file: string, config: Settings, key: string) => Promise<number>;
@@ -94,14 +95,14 @@ async function makeSound(speak: (file: string) => Promise<number>) {
 }
 
 /**
- * Writes today's script and prints it, or publishes the whole episode as a trial.
+ * Writes today's script and prints it, or publishes the whole episode.
  * Returns whether it did; the log's last line says why not.
  */
 export async function run(
   parts: Parts,
-  options: { settings: string | undefined; trial?: Trial | undefined },
+  options: { settings: string | undefined; publication?: Publication | undefined },
 ): Promise<boolean> {
-  const { trial } = options;
+  const { publication } = options;
   let failed: string | undefined; // The innermost step that did, for the steps around it.
 
   async function step<T>(name: string, work: (line: Line) => T | Promise<T>): Promise<T> {
@@ -168,15 +169,17 @@ export async function run(
       const ask = (system: string, user: string) => parts.ask(model)(system, user);
       const script = await writeScript(ask, config.prompts[today.kind], today, input);
       line.words = countWords(script);
-      if (!trial) await outside('print', () => parts.print(script));
+      if (!publication) await outside('print', () => parts.print(script));
       return script;
     });
   }
 
   async function work(whole: Line) {
-    const config = await step('settings', async () =>
-      settings(await outside(`read ${configVariable}`, () => parts.readFile(options.settings))),
-    );
+    const config = await step('settings', async () => {
+      const config = settings(await outside(`read ${configVariable}`, () => parts.readFile(options.settings)));
+      if (publication?.place === 'show' && config.schedule?.enabled) throw new SettingsError('schedule.enabled');
+      return config;
+    });
 
     const today = await step('day', async (line) => {
       const day = episodeDay(await outside('clock', parts.clock));
@@ -184,16 +187,16 @@ export async function run(
       return day;
     });
 
-    if (!trial) return writeToday(config, today);
+    if (!publication) return writeToday(config, today);
 
-    const store = await outside('open bucket', () => trial.bucket(config.s3_region, config.s3_bucket));
-    const made = await publish('trial', store, config, { date: today.day, edition: 'am' }, async () => {
-      const key = trial.voiceKey?.trim();
+    const store = await outside('open bucket', () => publication.bucket(config.s3_region, config.s3_bucket));
+    const made = await publish(publication.place, store, config, { date: today.day, edition: 'am' }, async () => {
+      const key = publication.voiceKey?.trim();
       if (!key) throw new SettingsError(voiceVariable); // Before a model is asked, so it costs nothing.
       const script = await writeToday(config, today);
       whole.words = countWords(script);
       const mp3 = await step('voice', async (line) => {
-        const { count, mp3 } = await makeSound((file) => trial.speak(script, file, config, key));
+        const { count, mp3 } = await makeSound((file) => publication.speak(script, file, config, key));
         line.parts = count;
         line.bytes = whole.bytes = mp3.length;
         return mp3;
@@ -204,8 +207,8 @@ export async function run(
   }
 
   try {
-    // A trial has a last line for the whole of it. A draft has its script.
-    await (trial ? step('trial', work) : work({ outcome: 'ok' }));
+    // A published episode has a last line for the whole of it. A draft has its script.
+    await (publication ? step(publication.place, work) : work({ outcome: 'ok' }));
     return true;
   } catch {
     return false; // The failed step has logged its reason.

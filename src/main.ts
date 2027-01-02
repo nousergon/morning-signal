@@ -5,7 +5,7 @@ import { askModel } from './ask.ts';
 import { access, bucket, connect } from './bucket.ts';
 import { episodeDay } from './day.ts';
 import { googleToken } from './google.ts';
-import { run, type Trial } from './run.ts';
+import { type Publication, run } from './run.ts';
 import { search } from './search.ts';
 import { configVariable, SettingsError, settings, voiceVariable } from './settings.ts';
 import { speak } from './voice.ts';
@@ -35,10 +35,11 @@ function dryRun() {
   }
 }
 
-function trial(): Trial {
+function publication(place: Publication['place']): Publication {
   const role = process.env.MORNING_SIGNAL_RUNNER_ROLE_ARN;
   const parameters = process.env.MORNING_SIGNAL_SSM_REGION || 'us-east-1'; // As the Python version reads it.
   return {
+    place,
     bucket: (region, name) => bucket(connect(region, role), name),
     voiceKey: process.env[voiceVariable],
     speak: (script, file, { tts }, key) =>
@@ -51,7 +52,7 @@ function trial(): Trial {
   };
 }
 
-function make(trial?: Trial) {
+function make(publication?: Publication) {
   return run(
     {
       clock: () => new Date(),
@@ -73,20 +74,19 @@ function make(trial?: Trial) {
         }),
       log: (line) => console.error(line),
     },
-    { settings: process.env[configVariable], trial },
+    { settings: process.env[configVariable], publication },
   );
 }
 
 const args = process.argv.slice(2);
 if (args.length === 0) {
-  console.error('morning-signal: the TypeScript version is not finished; nothing was made');
-  process.exitCode = 1;
+  if (!(await make(publication('show')))) process.exitCode = 1;
 } else if (args.length === 1 && args[0] === '--version') {
   console.log('morning-signal, the TypeScript version');
 } else if (args.length === 1 && args[0] === '--draft') {
   if (!(await make())) process.exitCode = 1;
 } else if (args.length === 1 && args[0] === '--trial') {
-  if (!(await make(trial()))) process.exitCode = 1;
+  if (!(await make(publication('trial')))) process.exitCode = 1;
 } else {
   const failure = args.length === 1 && args[0] === '--dry-run' ? dryRun() : 'options';
   console.log(JSON.stringify({ step: failure ?? 'dry-run', outcome: failure ? 'error' : 'ok' }));

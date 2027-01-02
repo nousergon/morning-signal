@@ -38,7 +38,7 @@ test('accepts the shared file without passing Python-only keys to the show', () 
     tts: { ...config.tts, engine: 'google', polly_voice: '', polly_engine: '', google_max_sentence_chars: 400 },
     news_context: { ...config.news_context, enabled: true, required: true },
   };
-  assert.deepEqual(settings(stringify(shared)), { ...config, llm });
+  assert.deepEqual(settings(stringify(shared)), { ...config, llm, schedule: shared.schedule });
 });
 
 test('refuses a folder or days off, which it would pass over without a word', () => {

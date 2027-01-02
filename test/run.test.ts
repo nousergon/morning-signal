@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { stringify } from 'yaml';
 import { ConnectorError } from '../src/ask.ts';
 import { BucketError } from '../src/bucket.ts';
-import { type Parts, run, type Trial } from '../src/run.ts';
+import { type Parts, type Publication, run } from '../src/run.ts';
 import { VoiceError } from '../src/voice.ts';
 
 const config = {
@@ -27,7 +27,7 @@ const body = 'Boats are up today. '.repeat(125).trim();
 async function draft(
   files: Record<string, unknown> = {},
   changes: Partial<Parts> = {},
-  trial?: Trial,
+  publication?: Publication,
   more: Record<string, unknown> = {},
 ) {
   const stored: Record<string, unknown> = { 'wire/digest': JSON.stringify(digest), ...files };
@@ -56,7 +56,7 @@ async function draft(
       log: (line) => log.push(line),
       ...changes,
     },
-    { settings: 'file', trial },
+    { settings: 'file', publication },
   );
   return { done, asked, printed, log, lines: log.map((line) => JSON.parse(line)) };
 }
@@ -199,14 +199,18 @@ test("does not log the secret in the error of opening the podcast's bucket", asy
   });
 });
 
-test('does not exit with 0, write to standard output or hide the reason when a draft or a trial fails', () => {
+test('does not exit with 0, write to standard output or hide the reason when a run fails', () => {
   const why = 'read MORNING_SIGNAL_CONFIG failed';
   const settings = { step: 'settings', outcome: 'error', why };
   for (const [option, expected] of [
     ['--draft', [settings]],
     ['--trial', [settings, { step: 'trial', outcome: 'error', why: `settings: ${why}` }]],
+    [undefined, [settings, { step: 'show', outcome: 'error', why: `settings: ${why}` }]],
   ] as const) {
-    const result = spawnSync(process.execPath, ['src/main.ts', option], { env: {}, encoding: 'utf8' });
+    const result = spawnSync(process.execPath, ['src/main.ts', ...(option ? [option] : [])], {
+      env: {},
+      encoding: 'utf8',
+    });
     assert.equal(result.status, 1);
     assert.equal(result.stdout, '');
     const lines = result.stderr
@@ -231,7 +235,8 @@ function trialParts() {
     const text = objects.get(key);
     return text === undefined ? { version: null } : { text, version: text };
   };
-  const trial: Trial = {
+  const trial: Publication = {
+    place: 'trial',
     voiceKey: 'name',
     bucket: () => ({
       current,
@@ -265,6 +270,22 @@ test('a trial does not miss its feed, print the script or leave its temporary fo
     { step: 'voice', outcome: 'ok', seconds: 0, parts: 2, bytes: 14 },
     { step: 'trial', outcome: 'ok', seconds: 0, words: 504, bytes: 14 },
   ]);
+});
+
+test("the show's run does not end without its feed, and a second one does not pay again", async () => {
+  const { trial, objects } = trialParts();
+  const show = { ...trial, place: 'show' } as const;
+  const schedule = { enabled: true };
+  const refused = await draft({}, {}, show, { schedule }); // It would pass over the days off in there.
+  assert.deepEqual([refused.done, refused.lines.at(-1).why], [false, 'settings: invalid setting: schedule.enabled']);
+  assert.equal((await draft({}, {}, trial, { schedule })).done, true);
+  const { done, lines } = await draft({}, {}, show);
+  assert.equal(done, true);
+  assert.deepEqual(lines.at(-1), { step: 'show', outcome: 'ok', seconds: 0, words: 504, bytes: 14 });
+  assert.match(objects.get('feed.xml') ?? '', /episodes\/2028-03-07-am-[0-9a-f]{16}\.mp3" length="14"/);
+  assert.equal(objects.has('archive/2028-03-07-am.json'), true);
+  const second = await draft({}, {}, show);
+  assert.deepEqual([second.done, second.asked.length, second.lines.at(-1).why], [true, 0, 'made already']);
 });
 
 test('a second trial of a day does not pay for model and voice again, but repairs the feed', async () => {
@@ -301,7 +322,7 @@ test('a failed voice does not change the feed, leave its folder or log a secret'
     [new Error('private'), 'voice failed'],
   ] as const) {
     const { trial, objects, folders } = trialParts();
-    const speak: Trial['speak'] = async (_script, file) => {
+    const speak: Publication['speak'] = async (_script, file) => {
       folders.push(dirname(file));
       throw error;
     };
