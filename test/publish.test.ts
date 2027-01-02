@@ -310,7 +310,77 @@ test('the show and the trial of one day do not touch or count each other', async
   assert.deepEqual(store.writes, [made, 'archive/2028-03-05-am.json', 'feed.xml']);
   for (const [key, body] of trial) assert.equal(store.objects.get(key), body);
   const { title, item } = store.channel('feed.xml');
-  assert.deepEqual([title, item.guid], [settings.podcast.title, `${settings.base_url}/${made}`]);
+  assert.deepEqual(
+    [title, item.map(({ guid }: { guid: string }) => guid)],
+    [settings.podcast.title, [`${settings.base_url}/${made}`]],
+  );
   assert.equal(await publish(store, settings, episode, Uint8Array.of(4), 'show'), false);
   assert.equal(store.writes.length, 3);
+});
+
+// The Python version's entries: of now, and the oldest.
+function show() {
+  const store = memory();
+  const recent = { date: '2028-03-04', edition: 'pm', generated_at: '2028-03-04T14:00:00.123456+00:00', title: null };
+  for (const entry of [
+    { ...recent, script: 'Old boats. '.repeat(20), script_file: '/home/show/2028-03-04-pm.md', published_at: null },
+    { date: '2028-03-03', edition: 'am', generated_at: '', title: null, script: '' },
+    { date: '2028-03-02' },
+  ]) {
+    const name = 'edition' in entry ? `${entry.date}-${entry.edition}` : entry.date;
+    store.objects.set(`archive/${name}.json`, JSON.stringify({ ...entry, audio_file: `/home/show/${name}.mp3` }));
+    store.objects.set(`episodes/${name}.mp3`, sound);
+  }
+  return store;
+}
+
+test("the show's episode follows all those of the Python version, which stay as they are", async () => {
+  const store = show();
+  const before = new Map(store.objects);
+  const made = audio.replace('trial-', '');
+  assert.equal(await publish(store, settings, episode, sound, 'show'), true);
+  assert.deepEqual(store.writes, [made, 'archive/2028-03-05-am.json', 'feed.xml']);
+  const { title, item } = store.channel('feed.xml');
+  assert.equal(title, settings.podcast.title);
+  assert.deepEqual(
+    item.map(({ guid }: { guid: string }) => guid.replace(`${settings.base_url}/`, '')),
+    [made, 'episodes/2028-03-04-pm.mp3', 'episodes/2028-03-03-am.mp3', 'episodes/2028-03-02.mp3'],
+  );
+  for (const [key, body] of before) assert.equal(store.objects.get(key), body);
+  assert.equal(await publish(store, settings, episode, Uint8Array.of(4), 'show'), false);
+  assert.equal(store.writes.length, 3);
+});
+
+test('a Python episode that was lost, emptied or cut off since it went live stops the run before it pays', async () => {
+  for (const damage of [
+    (store: ReturnType<typeof memory>) => store.objects.delete('archive/2028-03-04-pm.json'),
+    (store: ReturnType<typeof memory>) => store.objects.set('episodes/2028-03-04-pm.mp3', sound.slice(1)),
+    (store: ReturnType<typeof memory>) => {
+      const entry = { date: '2028-03-04', edition: 'pm', title: null, script: '', audio_file: '2028-03-04-pm.mp3' };
+      store.objects.set('archive/2028-03-04-pm.json', JSON.stringify(entry));
+    },
+  ]) {
+    const store = show();
+    await publish(store, settings, episode, sound, 'show');
+    damage(store);
+    const next = { date: tomorrow.date, edition: 'am' } as const;
+    await assert.rejects(
+      publishAt('show', store, settings, next, async () => assert.fail()),
+      /lose a published episode/,
+    );
+    assert.equal(store.writes.length, 3);
+  }
+});
+
+test("the trial's archive takes no entry in the Python version's form", async () => {
+  const entry = { ...episode, script_file: '2028-03-05-am.md', audio_file: audio.replace('episodes/', '') };
+  for (const [name, more, message] of [
+    ['2028-03-05-am', {}, `Invalid episode in ${record}`],
+    ['2028-03-05', { edition: undefined, audio_bytes: 3 }, 'Unknown file in trial/'],
+  ] as const) {
+    const store = memory();
+    store.objects.set(audio, sound);
+    store.objects.set(`trial/${name}.json`, JSON.stringify({ ...entry, ...more }));
+    await assert.rejects(publish(store, settings, tomorrow, sound), { message });
+  }
 });
