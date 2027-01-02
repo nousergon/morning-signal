@@ -128,10 +128,11 @@ function checkReferences(text: string): void {
   }
 }
 
-/** Every text of an item, by its name. Of a URL only the file, because the rest is configuration. */
+/** Every text and attribute of an item, by its name. */
 function texts(value: unknown, name = '', found = new Map<string, string>()) {
-  if (typeof value === 'string') found.set(name, /^https?:\/\/\S+$/.test(value) ? basename(value) : value.trim());
-  else for (const [key, part] of Object.entries(value ?? {})) texts(part, `${name}/${key}`, found);
+  if (typeof value === 'string') {
+    if (/\S/.test(value)) found.set(name, value); // Else the space between two elements.
+  } else for (const [key, part] of Object.entries(value ?? {})) texts(part, `${name}/${key}`, found);
   return found;
 }
 
@@ -156,22 +157,12 @@ function items(text: string): Item[] {
   }
 }
 
-const time = '/itunes:duration';
-
-/** The names of the texts that `now` lacks or has shorter. A number, or a time such as 00:10:44, counts by its value. */
-function shorter(before: Item['texts'], now: Item['texts']) {
-  const size = (text: string) => text.split(':').reduce((sum, part) => sum * 60 + Number(part), 0);
-  const isNumber = /^\d+(:\d\d)*$/;
-  return [...before].flatMap(([name, old]) => {
-    const text = now.get(name) ?? '';
-    const less = isNumber.test(old) && isNumber.test(text) ? size(text) < size(old) : text.length < old.length;
-    return less ? [name] : [];
-  });
-}
-
 /**
- * The live feed's episodes that `made` lacks, or has with less: an empty script, a lost title, a sound that was cut off.
- * A file that is lost or cut off only ever makes something missing or shorter. What grew or changed is no loss.
+ * The live feed's episodes that `made` lacks, or has with a text that is missing or another: an empty script, a default
+ * title in place of its own, a sound that was cut off. What is published never changes, so each is a sign of damage.
+ *
+ * Two settings do change every episode: `base_url`, which makes players show all of them again, and the voice's speed,
+ * which the estimated time comes from. Who means it takes the live feed away once, and the next run writes it anew.
  */
 export function lost(live: string, made: string, limit: number): string[] {
   const before = items(live);
@@ -179,11 +170,8 @@ export function lost(live: string, made: string, limit: number): string[] {
   const lastShared = before.findLastIndex(({ guid }) => after.has(guid));
   // Only the tail beyond a known shared episode can age out of a full feed.
   const end = after.size === limit && lastShared >= 0 ? lastShared + 1 : before.length;
-  const less = before.slice(0, end).map(({ guid, texts }) => {
-    const now = after.get(guid);
-    return { guid, fields: now ? shorter(texts, now) : ['/guid'], long: /[1-9].*:/.test(texts.get(time) ?? '') };
-  });
-  // A higher speed shortens the estimated time of every episode of a minute or more, a loss that of some.
-  const faster = less.every(({ fields, long }) => !long || fields.includes(time));
-  return less.filter(({ fields }) => fields.some((name) => !(faster && name === time))).map(({ guid }) => guid);
+  return before
+    .slice(0, end)
+    .filter(({ guid, texts }) => [...texts].some(([name, text]) => after.get(guid)?.get(name) !== text))
+    .map(({ guid }) => guid);
 }
