@@ -10,21 +10,16 @@ type Entry = {
   size: number;
   episode: {
     date: string;
-    edition?: string | null | undefined;
-    generated_at?: string | null | undefined;
+    edition?: string | null;
+    generated_at?: string | null;
     audio_file?: string | null;
-    title?: string | null | undefined;
-    script?: string | null | undefined;
+    title?: string | null;
+    script?: string | null;
   };
 };
 
 function xml(text: string): string {
   return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
-}
-
-/** Old episodes have no time of their own. */
-export function published({ date, generated_at }: Pick<Entry['episode'], 'date' | 'generated_at'>) {
-  return new Date(generated_at || `${date}T05:00:00Z`);
 }
 
 function utc(date: Date): string {
@@ -62,15 +57,16 @@ export function feed(settings: Settings, episodes: readonly Entry[], now: Date |
     .sort((a, b) => (a.name < b.name ? 1 : a.name > b.name ? -1 : 0))
     .slice(0, feed_max_episodes)
     .map(({ size, episode }) => {
-      const { date, edition } = episode;
+      const { date, edition, generated_at } = episode;
       const title = episode.title || `Morning Signal — ${date}${edition ? ` ${edition.toUpperCase()}` : ''}`;
       const script = episode.script ?? '';
       const description = xml(notes(script, date));
+      const published = new Date(generated_at || `${date}T05:00:00Z`);
       const guid = xml(`${base}/episodes/${basename(episode.audio_file ?? '')}`);
       return `<item>
         <title>${xml(title)}</title>
         <description>${description}</description>
-        <pubDate>${utc(published(episode))}</pubDate>
+        <pubDate>${utc(published)}</pubDate>
         <guid>${guid}</guid>
         <enclosure url="${guid}" length="${size}" type="audio/mpeg"/>
         <itunes:summary>${description}</itunes:summary>

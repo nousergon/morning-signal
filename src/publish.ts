@@ -1,14 +1,13 @@
 import { createHash } from 'node:crypto';
-import { basename } from 'node:path';
 import { z } from 'zod';
 import { alone } from './alone.ts';
 import type { bucket } from './bucket.ts';
-import { feed, lost, published } from './feed.ts';
+import { feed, lost } from './feed.ts';
 
 type Store = ReturnType<typeof bucket>;
 type Settings = Parameters<typeof feed>[0];
 
-/** The show itself, or the trial beside it. They share the bucket and nothing in it. */
+/** The show itself, or the trial beside it. They share the bucket and no file in it. */
 export type Place = 'show' | 'trial';
 const places = {
   show: { archive: 'archive/', sound: '', feedKey: 'feed.xml', title: '' },
@@ -26,19 +25,8 @@ const fields = z.object({
 const dayFields = fields.pick({ date: true, edition: true });
 type Day = z.infer<typeof dayFields>;
 
-/** An entry of the Python version, in the show's archive. The oldest have only the day and the sound. */
-const oldEntry = z.object({
-  date: fields.shape.date,
-  edition: fields.shape.edition.optional(),
-  generated_at: fields.shape.generated_at.or(z.literal('')).nullish(),
-  title: z.string().nullish(),
-  script: z.string().nullish(),
-  audio_file: z.string(),
-});
-const oldDayFields = oldEntry.pick({ date: true, edition: true });
-
-function files(place: Place, { date, edition }: z.infer<typeof oldDayFields>) {
-  const name = edition ? `${date}-${edition}` : date;
+function files(place: Place, { date, edition }: Day) {
+  const name = `${date}-${edition}`;
   return { name, key: `${places[place].archive}${name}.json`, script_file: `${name}.md` };
 }
 
@@ -52,22 +40,13 @@ const entry = fields.extend({
 function checkKey(place: Place, key: string) {
   const { archive } = places[place];
   const name = key.slice(archive.length, -'.json'.length);
-  const input = { date: name.slice(0, 10), edition: name.slice(11) || undefined };
-  const day = (place === 'show' ? oldDayFields : dayFields).safeParse(input);
+  const day = dayFields.safeParse({ date: name.slice(0, 10), edition: name.slice(11) });
   if (!day.success || files(place, day.data).key !== key) throw new Error(`Unknown file in ${archive}`);
 }
 
 function readEntry(place: Place, key: string, text: string | undefined) {
   try {
-    const data = JSON.parse(text ?? '');
-    if (place === 'show' && data.audio_bytes === undefined) {
-      const episode = oldEntry.parse(data);
-      const { name, key: expectedKey } = files(place, episode);
-      const audio_file = basename(episode.audio_file); // Of a path on the machine that made it.
-      if (key !== expectedKey || audio_file !== `${name}.mp3`) throw new Error();
-      return { name, episode: { ...episode, audio_file } };
-    }
-    const episode = entry.parse(data);
+    const episode = entry.parse(JSON.parse(text ?? ''));
     const { name, key: expectedKey, script_file } = files(place, episode);
     const ownAudio = new RegExp(`^${places[place].sound}${name}-[0-9a-f]{16}\\.mp3$`).test(episode.audio_file);
     if (key !== expectedKey || episode.script_file !== script_file || !ownAudio) throw new Error();
@@ -85,18 +64,19 @@ async function archived(store: Store, place: Place) {
   );
   // After the entries, because a sound is written before its entry.
   const sizes = new Map((await store.list('episodes/')).map(({ key, size }) => [key, size]));
-  return entries.map(({ key, name, episode, size: expected }) => {
-    const size = sizes.get(`episodes/${episode.audio_file}`);
-    if (!size || (expected && size !== expected)) throw new Error(`Missing or damaged audio for ${key}`);
-    return { name, episode, size };
-  });
+  for (const { key, episode } of entries) {
+    if (sizes.get(`episodes/${episode.audio_file}`) !== episode.audio_bytes) {
+      throw new Error(`Missing or damaged audio for ${key}`);
+    }
+  }
+  return entries;
 }
 
-type Item = Awaited<ReturnType<typeof archived>>[number];
+type Item = Omit<Awaited<ReturnType<typeof archived>>[number], 'key'>;
 
 function makeFeed(place: Place, settings: Settings, items: readonly Item[], limit = settings.feed_max_episodes) {
   const podcast = { ...settings.podcast, title: `${settings.podcast.title}${places[place].title}` };
-  const built = Math.max(...items.map(({ episode }) => published(episode).getTime()));
+  const built = Math.max(...items.map(({ episode }) => Date.parse(episode.generated_at)));
   return feed({ ...settings, podcast, feed_max_episodes: limit }, items, new Date(built));
 }
 
