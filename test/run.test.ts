@@ -240,9 +240,12 @@ function trialParts() {
         if (version !== undefined) assert.equal((await current(key)).version, version);
         objects.set(key, Buffer.from(body).toString());
       },
-      size: async (key) => objects.get(key)?.length,
+      head: async (key) => {
+        const { text, version } = await current(key);
+        return text === undefined ? { version } : { size: text.length, version };
+      },
       list: async (prefix) =>
-        [...objects.keys()].filter((key) => key.startsWith(prefix)).map((key) => ({ key, size: 1 })),
+        [...objects].filter(([key]) => key.startsWith(prefix)).map(([key, { length: size }]) => ({ key, size })),
     }),
     speak: async (_script, file) => {
       folders.push(dirname(file));

@@ -76,14 +76,15 @@ export function bucket(client: S3Client, name: string) {
       }
     },
 
-    async size(key: string) {
+    /** The object's size with its version. No size, and version null: there is none. */
+    async head(key: string): Promise<{ size?: number; version: string | null }> {
       try {
-        const { ContentLength, $metadata } = await client.send(new HeadObjectCommand({ Bucket: name, Key: key }));
-        if ($metadata.httpStatusCode !== 200) throw new Error();
-        return bytes(ContentLength);
+        const { ContentLength, ETag, $metadata } = await client.send(new HeadObjectCommand({ Bucket: name, Key: key }));
+        if ($metadata.httpStatusCode !== 200 || !ETag) throw new Error();
+        return { size: bytes(ContentLength), version: ETag };
       } catch (error) {
-        if (missing(error)) return undefined;
-        throw failure('size', key, error);
+        if (missing(error)) return { version: null };
+        throw failure('head', key, error);
       }
     },
 

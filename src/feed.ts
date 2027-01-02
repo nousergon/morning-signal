@@ -10,10 +10,10 @@ type Entry = {
   size: number;
   episode: {
     date: string;
-    edition?: string | null;
+    edition?: string | null | undefined;
     generated_at?: string | null;
     audio_file?: string | null;
-    title?: string | null;
+    title?: string | null | undefined;
     script?: string | null;
   };
 };

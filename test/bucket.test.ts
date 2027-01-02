@@ -34,7 +34,7 @@ test('reads UTF-8 text and reports its byte length, including zero', async () =>
       return response(200, method === 'GET' ? text : '', { 'content-length': String(length), etag: '"v1"' });
     });
     assert.equal(await store.read('feed.xml'), text);
-    assert.equal(await store.size('feed.xml'), length);
+    assert.deepEqual(await store.head('feed.xml'), { size: length, version: '"v1"' });
   }
 });
 
@@ -71,7 +71,7 @@ test('a write for one version tells the bucket so, and names the refusal', async
 test('recognizes both a missing GET key and a bodyless HEAD 404', async () => {
   const store = storage(({ method }) => response(404, method === 'GET' ? '<Error><Code>NoSuchKey</Code></Error>' : ''));
   assert.equal(await store.read('feed.xml'), undefined);
-  assert.equal(await store.size('feed.xml'), undefined);
+  assert.deepEqual(await store.head('feed.xml'), { version: null });
 });
 
 test('does not mistake a missing bucket for a missing key', async () => {
@@ -87,7 +87,7 @@ test('reports access failures without disclosing the role in the service message
     ),
   );
   await assert.rejects(store.read('feed.xml'), { message: 'read feed.xml: AccessDenied (HTTP 403)' });
-  await assert.rejects(store.size('feed.xml'), { message: 'size feed.xml: Unknown (HTTP 403)' });
+  await assert.rejects(store.head('feed.xml'), { message: 'head feed.xml: Unknown (HTTP 403)' });
   await assert.rejects(store.write('feed.xml', '<rss/>', 'application/xml'), {
     message: 'write feed.xml: AccessDenied (HTTP 403)',
   });
@@ -119,12 +119,12 @@ test('rejects a partial response even when the byte count matches the range', as
     response(206, method === 'GET' ? 'a' : '', { 'content-length': '1', 'content-range': 'bytes 0-0/10' }),
   );
   await assert.rejects(store.read('feed.xml'), /read feed.xml/);
-  await assert.rejects(store.size('feed.xml'), /size feed.xml/);
+  await assert.rejects(store.head('feed.xml'), /head feed.xml/);
 });
 
 test('rejects incomplete reads and missing sizes instead of returning partial data', async () => {
   await assert.rejects(storage(() => response(200, 'a', { 'content-length': '2' })).read('feed.xml'), /read feed.xml/);
-  await assert.rejects(storage(() => response(200)).size('feed.xml'), /size feed.xml/);
+  await assert.rejects(storage(() => response(200)).head('feed.xml'), /head feed.xml/);
   const store = storage(() =>
     response(
       200,

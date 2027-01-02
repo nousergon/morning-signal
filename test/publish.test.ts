@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { XMLParser } from 'fast-xml-parser';
-import { publishTrial } from '../src/publish.ts';
+import { type Place, publish as publishAt } from '../src/publish.ts';
 import input from './answers/feed-input.json' with { type: 'json' };
 
 const settings = { ...input.settings, s3_bucket: 'harbour' };
@@ -38,19 +38,18 @@ function memory() {
     async current(key: string) {
       const body = objects.get(key);
       if (body === undefined) return { version: null };
-      const text = Buffer.from(body).toString();
-      return { text, version: `of ${text}` };
+      return { text: Buffer.from(body).toString(), version: `of ${body}` };
     },
-    async size(key: string) {
+    async head(key: string) {
       const body = objects.get(key);
-      return body === undefined ? undefined : Buffer.byteLength(body);
+      return body === undefined ? { version: null } : { size: Buffer.byteLength(body), version: `of ${body}` };
     },
     async list(prefix: string) {
       return [...objects]
         .filter(([key]) => key.startsWith(prefix))
         .map(([key, body]) => ({ key, size: Buffer.byteLength(body) }));
     },
-    channel() {
+    channel(rss = 'episodes/trial-feed.xml') {
       const parser = new XMLParser({ ignoreAttributes: false, isArray: (tag) => tag === 'item' });
       return parser.parse(String(objects.get(rss)), true).rss.channel;
     },
@@ -64,8 +63,9 @@ function publish(
   to: typeof settings,
   { date, edition, ...text }: Episode,
   mp3: Uint8Array,
+  place: Place = 'trial',
 ) {
-  return publishTrial(store, to, { date, edition }, async () => ({ ...text, mp3 }));
+  return publishAt(place, store, to, { date, edition }, async () => ({ ...text, mp3 }));
 }
 
 test('publishes only the trial audio, plain archive names and playable feed, in order', async () => {
@@ -124,9 +124,16 @@ for (const completed of [0, 1, 2, 3]) {
 }
 
 test('a write that lands after its run has ended cannot replace or hide anything published since', async () => {
-  for (const late of [1, 2, 3]) {
+  for (const [place, late] of [
+    ['trial', 1],
+    ['trial', 2],
+    ['trial', 3],
+    ['show', 1],
+    ['show', 2],
+    ['show', 3],
+  ] as const) {
     const store = memory();
-    await publish(store, settings, episode, sound);
+    await publish(store, settings, episode, sound, place);
     let land = async () => {};
     let calls = 0;
     const write = async (...args: Parameters<typeof store.write>) => {
@@ -134,11 +141,12 @@ test('a write that lands after its run has ended cannot replace or hide anything
       land = () => store.write(...args);
       throw new Error('stopped');
     };
-    await assert.rejects(publish({ ...store, write }, settings, tomorrow, sound), /stopped/);
-    await publish(store, settings, tomorrow, Uint8Array.of(4));
-    await publish(store, settings, { ...tomorrow, date: '2028-03-07' }, sound);
+    await assert.rejects(publish({ ...store, write }, settings, tomorrow, sound, place), /stopped/);
+    await publish(store, settings, tomorrow, Uint8Array.of(4), place);
+    await publish(store, settings, { ...tomorrow, date: '2028-03-07' }, sound, place);
     const before = new Map(store.objects);
-    if (late === 1) await land();
+    if (place === 'trial' && late === 1)
+      await land(); // Under a name of its own.
     else await assert.rejects(land(), /refused/);
     for (const [key, body] of before) assert.equal(store.objects.get(key), body);
   }
@@ -148,19 +156,19 @@ test('an impossible day is refused before any paid work, and a day brings nothin
   const store = memory();
   const bad = { ...episode, date: '2028-02-31' };
   await assert.rejects(
-    publishTrial(store, settings, bad, async () => assert.fail()),
-    /Invalid trial day/,
+    publishAt('trial', store, settings, bad, async () => assert.fail()),
+    /Invalid day/,
   );
-  await publishTrial(store, settings, tomorrow, async () => ({ ...episode, mp3: sound }));
+  await publishAt('trial', store, settings, tomorrow, async () => ({ ...episode, mp3: sound }));
   assert.equal(store.channel().item[0].title, 'Morning Signal — 2028-03-06 AM');
 });
 
 test('a second run beside the first one is refused before it can pay for anything or write', async () => {
   const store = memory();
-  await publishTrial(store, settings, episode, async () => {
+  await publishAt('trial', store, settings, episode, async () => {
     const other = { ...settings, base_url: `${settings.base_url}/` };
     await assert.rejects(
-      publishTrial(store, other, tomorrow, async () => assert.fail()),
+      publishAt('trial', store, other, tomorrow, async () => assert.fail()),
       /another run is at work/,
     );
     return { ...episode, mp3: sound };
@@ -208,7 +216,7 @@ test('a published episode without its entry or recording stops the run instead o
       await publish(store, settings, episode, sound);
       for (const key of gone) store.objects.delete(key);
       await assert.rejects(
-        publishTrial(store, settings, next, async () => assert.fail()),
+        publishAt('trial', store, settings, next, async () => assert.fail()),
         message,
       );
       assert.deepEqual(store.writes, [audio, record, rss]);
@@ -294,7 +302,50 @@ test('an episode outside the feed limit cannot pass verification', async () => {
   const store = memory();
   await publish(store, settings, tomorrow, sound);
   const limited = { ...settings, feed_max_episodes: 1 };
-  await assert.rejects(publish(store, limited, episode, sound), /omits episode/);
+  await assert.rejects(publish(store, limited, episode, sound), /omits the episode/);
   await publish(store, settings, episode, sound);
-  await assert.rejects(publish(store, limited, episode, sound), /omits episode/);
+  await assert.rejects(publish(store, limited, episode, sound), /omits the episode/);
+});
+
+// Entries as the Python version writes them, and has written them.
+function show() {
+  const store = memory();
+  const old = { generated_at: '2028-03-04T14:00:00.123456+00:00', script: 'Old boats.' };
+  for (const [name, more] of [
+    ['2028-03-03', { date: '2028-03-03' }],
+    ['2028-03-04-pm', { date: '2028-03-04', edition: 'pm', title: null, published_at: '2028-03-04T14:01:00+00:00' }],
+  ] as const) {
+    const at = { script_file: `/home/show/scripts/${name}.md`, audio_file: `/home/show/episodes/${name}.mp3` };
+    store.objects.set(`archive/${name}.json`, JSON.stringify({ ...old, ...more, ...at }));
+    store.objects.set(`episodes/${name}.mp3`, sound);
+  }
+  return store;
+}
+
+test("the show's episode follows those of the Python version, under the names that it knows", async () => {
+  const store = show();
+  const before = new Map(store.objects);
+  assert.equal(await publish(store, settings, episode, sound, 'show'), true);
+  assert.deepEqual(store.writes, ['episodes/2028-03-05-am.mp3', 'archive/2028-03-05-am.json', 'feed.xml']);
+  const made = JSON.parse(String(store.objects.get('archive/2028-03-05-am.json')));
+  assert.equal(made.audio_file, '2028-03-05-am.mp3');
+  const { title, item } = store.channel('feed.xml');
+  assert.equal(title, settings.podcast.title);
+  assert.deepEqual(
+    item.map(({ guid }: { guid: string }) => guid.replace(`${settings.base_url}/episodes/`, '')),
+    ['2028-03-05-am.mp3', '2028-03-04-pm.mp3', '2028-03-03.mp3'],
+  );
+  for (const [key, body] of before) assert.equal(store.objects.get(key), body);
+  assert.equal(await publish(store, settings, episode, Uint8Array.of(4), 'show'), false);
+  assert.equal(store.writes.length, 3);
+});
+
+test("the show's sound that a stopped run left is made again, and an episode only in the live feed is not lost", async () => {
+  const store = show();
+  store.objects.set('episodes/2028-03-05-am.mp3', Uint8Array.of(9));
+  await publish(store, settings, episode, sound, 'show');
+  assert.equal(store.objects.get('episodes/2028-03-05-am.mp3'), sound);
+  store.objects.delete('archive/2028-03-04-pm.json');
+  await assert.rejects(publish(store, settings, tomorrow, sound, 'show'), /lose a published episode/);
+  assert.equal(store.writes.length, 3);
 });
