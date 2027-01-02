@@ -310,7 +310,10 @@ test('the show and the trial of one day do not touch or count each other', async
   assert.deepEqual(store.writes, [made, 'archive/2028-03-05-am.json', 'feed.xml']);
   for (const [key, body] of trial) assert.equal(store.objects.get(key), body);
   const { title, item } = store.channel('feed.xml');
-  assert.deepEqual([title, item.guid], [settings.podcast.title, `${settings.base_url}/${made}`]);
+  assert.deepEqual(
+    [title, item.map(({ guid }: { guid: string }) => guid)],
+    [settings.podcast.title, [`${settings.base_url}/${made}`]],
+  );
   assert.equal(await publish(store, settings, episode, Uint8Array.of(4), 'show'), false);
   assert.equal(store.writes.length, 3);
 });
