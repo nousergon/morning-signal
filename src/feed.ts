@@ -128,8 +128,17 @@ function checkReferences(text: string): void {
   }
 }
 
-/** Each item's GUID, with the size of its sound. */
-function items(text: string): [string, number][] {
+/** Every text and attribute of an item, by its name. */
+function texts(value: unknown, name = '', found = new Map<string, string>()) {
+  if (typeof value === 'string') {
+    if (/\S/.test(value)) found.set(name, value); // Else the space between two elements.
+  } else for (const [key, part] of Object.entries(value ?? {})) texts(part, `${name}/${key}`, found);
+  return found;
+}
+
+type Item = { guid: string; texts: Map<string, string> };
+
+function items(text: string): Item[] {
   try {
     if (invalidCharacter.test(text)) throw new Error();
     checkReferences(text);
@@ -138,26 +147,31 @@ function items(text: string): [string, number][] {
     const channel = document.rss.channel;
     if (typeof channel === 'string' && !channel.trim()) return [];
     if (typeof channel !== 'object' || Array.isArray(channel)) throw new Error();
-    return (channel.item ?? []).map(({ guid, enclosure }: { guid: unknown; enclosure?: { '@_length'?: string } }) => {
-      if (typeof guid !== 'string' || !guid.trim()) throw new Error();
-      const size = enclosure?.['@_length'] ?? '0';
-      if (!/^\d+$/.test(size)) throw new Error();
-      return [guid, Number(size)];
+    return (channel.item ?? []).map((item: { guid: unknown; enclosure?: { '@_length'?: string } }) => {
+      if (typeof item.guid !== 'string' || !item.guid.trim()) throw new Error();
+      if (!/^\d+$/.test(item.enclosure?.['@_length'] ?? '0')) throw new Error();
+      return { guid: item.guid, texts: texts(item) };
     });
   } catch {
     throw new Error('Cannot read RSS feed');
   }
 }
 
-/** The live feed's episodes that `made` lacks, or has with a smaller sound: one that was cut off later. */
+/**
+ * The live feed's episodes that `made` lacks, or has with a text that is missing or another: an empty script, a default
+ * title in place of its own, a sound that was cut off. What is published never changes, so each is a sign of damage.
+ *
+ * Two settings do change every episode: `base_url`, which makes players show all of them again, and the voice's speed,
+ * which the estimated time comes from. Who means it takes the live feed away once, and the next run writes it anew.
+ */
 export function lost(live: string, made: string, limit: number): string[] {
   const before = items(live);
-  const after = new Map(items(made));
-  const lastShared = before.findLastIndex(([guid]) => after.has(guid));
+  const after = new Map(items(made).map((item) => [item.guid, item.texts]));
+  const lastShared = before.findLastIndex(({ guid }) => after.has(guid));
   // Only the tail beyond a known shared episode can age out of a full feed.
   const end = after.size === limit && lastShared >= 0 ? lastShared + 1 : before.length;
   return before
     .slice(0, end)
-    .filter(([guid, size]) => (after.get(guid) ?? -1) < size)
-    .map(([guid]) => guid);
+    .filter(({ guid, texts }) => [...texts].some(([name, text]) => after.get(guid)?.get(name) !== text))
+    .map(({ guid }) => guid);
 }

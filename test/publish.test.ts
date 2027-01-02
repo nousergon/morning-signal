@@ -172,7 +172,7 @@ test('a feed that is behind its archive is written again, and one that is not st
   const store = memory();
   await publish(store, settings, episode, sound);
   const good = String(store.objects.get(rss));
-  for (const behind of [good.replace(/<item>.*<\/item>/s, ''), good.replace('length="3"', 'length="2"'), good]) {
+  for (const behind of [good.replace(/<item>.*<\/item>/s, ''), good.replace('<language>', '<language>old-'), good]) {
     store.objects.set(rss, behind);
     store.writes.length = 0;
     assert.equal(await publish(store, settings, episode, sound), false);
