@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2027-01-02
+
+### Added
+
+- **The TypeScript version can make the show.** `morning-signal-next` without an option makes the episode of the day and publishes it in `feed.xml` and `archive/`, beside the episodes that the Python version made. It never replaces what is published: a recording has 16 digits of its content in its name, as in `2028-03-05-am-0123456789abcdef.mp3`, and a day that is out is not made again.
+- It refuses settings that it can't honor: `s3_prefix`, `skip_dates` and, for the show, `schedule.enabled`.
+- The Python version and its `watchdog` command find a recording by the name that the episode's entry or the feed gives, so both versions can follow each other on one archive.
+
+### Changed
+
+- On Linux, a publishing run of either version refuses to start while another one is at work on the same machine.
+- The TypeScript version stops before it pays when any text of a published episode would change, not only when a recording got shorter. To change `base_url` or the speed of the voice on purpose, take the live feed away once.
+
+`morning-signal`, the Python version, still makes the show, and nothing changes for it.
+
 ## [0.5.0] - 2027-01-01
 
 ### Added
