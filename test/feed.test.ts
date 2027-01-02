@@ -78,7 +78,7 @@ test('invalid XML references cannot disappear or turn into a matching GUID', () 
 test('a bare ampersand in an enclosure URL makes the live feed unreadable', () => {
   const live = rss('a').replace('</item>', '<enclosure url="a.mp3?x=1&y=2"/></item>');
   assert.throws(() => lost(live, rss('a'), 2), /Cannot read RSS feed/);
-  assert.deepEqual(lost(live.replace('&', '&amp;'), rss('a'), 2), []);
+  assert.deepEqual(lost(live.replace('&', '&amp;'), live.replace('&', '&amp;'), 2), []);
 });
 
 test('reports even the oldest missing GUID when the new feed is short', () => {
@@ -100,6 +100,39 @@ test('a sound that was cut off since it went live cannot pass for the same episo
   assert.deepEqual(lost(sized('10'), rss('a'), 1), ['a']);
   for (const made of ['10', '11']) assert.deepEqual(lost(sized('10'), sized(made), 1), []);
   assert.throws(() => lost(sized('ten'), sized('10'), 1), /Cannot read RSS feed/);
+});
+
+test('a text that became shorter or empty since it went live cannot pass for the same episode', () => {
+  const entries = [1, 2].map((day) => ({
+    name: `2028-03-0${day}`,
+    size: 9,
+    episode: {
+      date: `2028-03-0${day}`,
+      title: 'All the boats of the northern harbour',
+      audio_file: `${day}.mp3`,
+      script: 'Boats are up. '.repeat(200),
+    },
+  }));
+  const live = feed(settings, entries, now);
+  const [first, second] = entries as [(typeof entries)[0], (typeof entries)[0]];
+  const change = (episode: object) =>
+    feed(settings, [{ ...first, episode: { ...first.episode, ...episode } }, second], now);
+  const own = [`${settings.base_url}/episodes/1.mp3`];
+  for (const script of ['', 'Boats are up. '.repeat(100)]) {
+    assert.deepEqual(lost(live, change({ script }), 9), own); // The second is seen by its estimated time only.
+  }
+  assert.deepEqual(lost(live, change({ title: '' }), 9), own);
+  assert.deepEqual(lost(live, change({ script: 'Boats are up. '.repeat(300) }), 9), []);
+});
+
+test('another address or a higher speed is no loss', () => {
+  const live = feed(settings, episodes, now);
+  const base_url = 'https://b.invalid';
+  const moved = feed({ ...settings, base_url }, episodes, now).replaceAll(/<guid>.*?<\/guid>/g, (guid) =>
+    guid.replace(base_url, settings.base_url),
+  );
+  assert.deepEqual(lost(live, moved, 99), []);
+  assert.deepEqual(lost(live, feed({ ...settings, speed: settings.speed * 1.2 }, episodes, now), 99), []);
 });
 
 test('unreadable live XML or a missing GUID cannot pass as an empty feed', () => {
