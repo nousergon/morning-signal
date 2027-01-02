@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { Readable } from 'node:stream';
 import { test } from 'node:test';
 import { S3Client } from '@aws-sdk/client-s3';
-import { bucket } from '../src/bucket.ts';
+import { bucket, connect } from '../src/bucket.ts';
 
 function response(statusCode: number, text = '', headers: Record<string, string> = {}) {
   return { statusCode, headers, body: Readable.from([Buffer.from(text)]) };
@@ -36,6 +36,22 @@ test('reads UTF-8 text and reports its byte length, including zero', async () =>
     assert.equal(await store.read('feed.xml'), text);
     assert.equal(await store.size('feed.xml'), length);
   }
+});
+
+test('reads from a bucket in another region', async () => {
+  const client = connect('us-west-2');
+  client.config.credentials = async () => ({ accessKeyId: 'test', secretAccessKey: 'test' });
+  const hosts: string[] = [];
+  client.config.requestHandler.handle = async ({ hostname }: { hostname: string }) => {
+    hosts.push(hostname);
+    return {
+      response: hostname.includes('us-west-2')
+        ? response(301, '', { 'x-amz-bucket-region': 'us-east-1' })
+        : response(200, 'news', { etag: '"v1"' }),
+    } as never;
+  };
+  assert.equal(await bucket(client, 'test').read('latest.json'), 'news');
+  assert.deepEqual(hosts, ['test.s3.us-west-2.amazonaws.com', 'test.s3.us-east-1.amazonaws.com']);
 });
 
 test('puts the complete audio with its content type at the requested key', async (t) => {

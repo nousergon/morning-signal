@@ -18,7 +18,7 @@ export function access(region: string, role?: string) {
 }
 
 export function connect(region: string, role?: string) {
-  return new S3Client(access(region, role));
+  return new S3Client({ ...access(region, role), followRegionRedirects: true }); // The news may be in another one.
 }
 
 function missing(error: unknown) {
