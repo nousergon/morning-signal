@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- On Linux, a publishing run of either version refuses to start while another one is at work on the same machine.
 - The TypeScript version stops before it pays when any text of a published episode would change, not only when a recording got shorter. To change `base_url` or the speed of the voice on purpose, take the live feed away once.
 
 `morning-signal`, the Python version, still makes the show, and nothing changes for it.
