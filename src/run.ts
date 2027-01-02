@@ -49,7 +49,7 @@ type Line = {
 const choiceSchema = z.object({ model: z.string().regex(modelName) });
 
 // An outside part's error can hold a secret, so its text stops here. These three have none in theirs.
-async function outside<T>(what: string, call: () => T | Promise<T>): Promise<T> {
+export async function outside<T>(what: string, call: () => T | Promise<T>): Promise<T> {
   try {
     return await call();
   } catch (error) {
@@ -94,15 +94,25 @@ async function makeSound(speak: (file: string) => Promise<number>) {
   }
 }
 
-/**
- * Writes today's script and prints it, or publishes the whole episode.
- * Returns whether it did; the log's last line says why not.
- */
-export async function run(
-  parts: Parts,
-  options: { settings: string | undefined; publication?: Publication | undefined },
-): Promise<boolean> {
-  const { publication } = options;
+export async function showModel(open: (name: string) => Store, config: Settings, line: Line) {
+  let name = config.llm.model;
+  try {
+    const choice = await readJson(open, config.s3_bucket, 'schedule/model.json');
+    if (choice !== undefined) {
+      const parsed = choiceSchema.safeParse(choice);
+      if (!parsed.success) throw new Error('model.json: no valid model name');
+      name = parsed.data.model;
+    }
+  } catch (error) {
+    line.outcome = 'warning';
+    line.why = reason(error);
+  }
+  if (!modelName.test(name)) throw new SettingsError('llm.model');
+  line.model = name;
+  return name;
+}
+
+export function steps(parts: Pick<Parts, 'clock' | 'log'>) {
   let failed: string | undefined; // The innermost step that did, for the steps around it.
 
   async function step<T>(name: string, work: (line: Line) => T | Promise<T>): Promise<T> {
@@ -121,6 +131,20 @@ export async function run(
       parts.log(JSON.stringify({ step: name, outcome, seconds, ...rest }));
     }
   }
+
+  return step;
+}
+
+/**
+ * Writes today's script and prints it, or publishes the whole episode.
+ * Returns whether it did; the log's last line says why not.
+ */
+export async function run(
+  parts: Parts,
+  options: { settings: string | undefined; publication?: Publication | undefined },
+): Promise<boolean> {
+  const { publication } = options;
+  const step = steps(parts);
 
   async function writeToday(config: Settings, today: ReturnType<typeof episodeDay>) {
     const { open, digest } = await step('news', async (line) => {
@@ -146,23 +170,7 @@ export async function run(
       }));
     const input = [digest, found].filter(Boolean).join('\n\n');
 
-    const model = await step('model', async (line) => {
-      let name = config.llm.model;
-      try {
-        const choice = await readJson(open, config.s3_bucket, 'schedule/model.json');
-        if (choice !== undefined) {
-          const parsed = choiceSchema.safeParse(choice);
-          if (!parsed.success) throw new Error('model.json: no valid model name');
-          name = parsed.data.model;
-        }
-      } catch (error) {
-        line.outcome = 'warning';
-        line.why = reason(error);
-      }
-      if (!modelName.test(name)) throw new SettingsError('llm.model');
-      line.model = name;
-      return name;
-    });
+    const model = await step('model', (line) => showModel(open, config, line));
 
     return step('script', async (line) => {
       line.model = model;

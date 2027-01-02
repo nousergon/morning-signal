@@ -4,6 +4,7 @@ import { SSMClient } from '@aws-sdk/client-ssm';
 import { askModel } from './ask.ts';
 import { access, bucket, connect } from './bucket.ts';
 import { episodeDay } from './day.ts';
+import { drill } from './drill.ts';
 import { googleToken } from './google.ts';
 import { type Publication, run } from './run.ts';
 import { search } from './search.ts';
@@ -52,27 +53,31 @@ function publication(place: Publication['place']): Publication {
   };
 }
 
+const common = {
+  clock: () => new Date(),
+  readFile,
+  buckets: (region: string) => {
+    const client = connect(region, process.env.MORNING_SIGNAL_RUNNER_ROLE_ARN);
+    return (name: string) => bucket(client, name);
+  },
+  ask: askModel,
+  log: (line: string) => console.error(line),
+};
+
 function make(publication?: Publication) {
   return run(
     {
-      clock: () => new Date(),
-      readFile,
-      buckets: (region) => {
-        const client = connect(region, process.env.MORNING_SIGNAL_RUNNER_ROLE_ARN);
-        return (name) => bucket(client, name);
-      },
+      ...common,
       search: (searches, day) => {
         const { KREPIS_ROUTER_URL: router, KREPIS_ROUTER_KEY: key } = process.env;
         if (!router || !key) throw new SettingsError('KREPIS_ROUTER_URL and KREPIS_ROUTER_KEY');
         return search(searches, day, { router, key, fetch });
       },
-      ask: askModel,
       print: (script) =>
         new Promise((resolve, reject) => {
           process.stdout.once('error', reject);
           process.stdout.write(`${script}\n`, (error) => (error ? reject(error) : resolve()));
         }),
-      log: (line) => console.error(line),
     },
     { settings: process.env[configVariable], publication },
   );
@@ -83,6 +88,8 @@ if (args.length === 0) {
   if (!(await make(publication('show')))) process.exitCode = 1;
 } else if (args.length === 1 && args[0] === '--version') {
   console.log('morning-signal, the TypeScript version');
+} else if (args.length === 1 && args[0] === '--drill') {
+  process.exitCode = await drill(common, process.env[configVariable]);
 } else if (args.length === 1 && args[0] === '--draft') {
   if (!(await make())) process.exitCode = 1;
 } else if (args.length === 1 && args[0] === '--trial') {

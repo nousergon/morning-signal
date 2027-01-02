@@ -1,5 +1,6 @@
 import { parseDocument } from 'yaml';
 import { z } from 'zod';
+import { modelName } from './ask.ts';
 
 const text = z.string().regex(/\S/);
 const ignored = z.unknown().optional();
@@ -77,6 +78,15 @@ const schema = shared(
     news_context: shared({ s3_bucket: text, s3_key: text }, pythonOnly.news_context),
     prompts: z.strictObject({ weekday: text, weekend: text }),
     llm,
+    drill: z
+      .strictObject({
+        prompt: text,
+        topics: z.array(text).min(1),
+        bucket: text,
+        prefix: text,
+        model: z.string().regex(modelName).optional(),
+      })
+      .optional(),
     // Special days and days off, which only the Python version knows. The show refuses it, the trial doesn't mind.
     schedule: z.strictObject({ enabled: z.boolean().optional(), s3_bucket: ignored, s3_key: ignored }).nullish(),
     searches: z.strictObject({ weekday: searches, weekend: searches }).optional(),
