@@ -6,7 +6,8 @@ import { type askModel, ConnectorError, modelName } from './ask.ts';
 import { BucketError, type bucket } from './bucket.ts';
 import { episodeDay } from './day.ts';
 import { publishTrial } from './publish.ts';
-import { countWords, news, writeScript } from './script.ts';
+import { countWords, format, news, writeScript } from './script.ts';
+import type { Search, search } from './search.ts';
 import { configVariable, SettingsError, settings, voiceVariable } from './settings.ts';
 import { VoiceError } from './voice.ts';
 
@@ -16,6 +17,7 @@ export type Parts = {
   clock: () => Date;
   readFile: (path: string | undefined) => string;
   buckets: (region: string) => (name: string) => Store;
+  search: (searches: readonly Search[], day: ReturnType<typeof episodeDay>) => ReturnType<typeof search>;
   ask: typeof askModel;
   print: (script: string) => void | Promise<void>;
   log: (line: string) => void;
@@ -31,23 +33,26 @@ export type Trial = {
 };
 
 type Line = {
-  outcome: 'ok' | 'warning' | 'error';
+  outcome: 'ok' | 'warning' | 'degraded' | 'error';
   why?: string;
   day?: string;
   words?: number;
   model?: string;
   parts?: number;
   bytes?: number;
+  found?: number;
+  empty?: string[];
+  failed?: string[];
 };
 
 const choiceSchema = z.object({ model: z.string().regex(modelName) });
 
-// An outside part's error can hold a secret, so its text stops here. A BucketError and a VoiceError have none.
+// An outside part's error can hold a secret, so its text stops here. These three have none in theirs.
 async function outside<T>(what: string, call: () => T | Promise<T>): Promise<T> {
   try {
     return await call();
   } catch (error) {
-    if (error instanceof BucketError || error instanceof VoiceError) throw error;
+    if ([BucketError, VoiceError, SettingsError].some((known) => error instanceof known)) throw error;
     throw new Error(`${what} failed`);
   }
 }
@@ -126,6 +131,20 @@ export async function run(
       return { open, digest };
     });
 
+    const searches = config.searches?.[today.kind];
+    const found =
+      searches &&
+      (await step('search', async (line) => {
+        const { sections, empty, failed } = await outside('search', () => parts.search(searches, today));
+        line.found = Object.keys(sections).length;
+        line.empty = empty;
+        line.failed = failed;
+        // A shorter episode is better than none.
+        if (failed.length > searches.length / 2) line.outcome = 'degraded';
+        return format(sections);
+      }));
+    const input = [digest, found].filter(Boolean).join('\n\n');
+
     const model = await step('model', async (line) => {
       let name = config.llm.model;
       try {
@@ -147,7 +166,7 @@ export async function run(
     return step('script', async (line) => {
       line.model = model;
       const ask = (system: string, user: string) => parts.ask(model)(system, user);
-      const script = await writeScript(ask, config.prompts[today.kind], today, digest);
+      const script = await writeScript(ask, config.prompts[today.kind], today, input);
       line.words = countWords(script);
       if (!trial) await outside('print', () => parts.print(script));
       return script;

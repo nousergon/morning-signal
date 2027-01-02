@@ -4,21 +4,19 @@ import type { EpisodeDay } from './day.ts';
 
 const friendlyDate = new Intl.DateTimeFormat('en-US', { dateStyle: 'full', timeZone: 'UTC' });
 const optionalText = z.string().trim().nullish();
-const digestSchema = z.object({
-  date: z.string(),
-  sections: z.record(
-    z.string(),
-    z.array(
-      z.object({
-        title: optionalText,
-        ticker: optionalText,
-        source: optionalText,
-        published: optionalText,
-        excerpt: optionalText,
-      }),
-    ),
+const sectionsSchema = z.record(
+  z.string(),
+  z.array(
+    z.object({
+      title: optionalText,
+      ticker: optionalText,
+      source: optionalText,
+      published: optionalText,
+      excerpt: optionalText,
+    }),
   ),
-});
+);
+const digestSchema = z.object({ date: z.string(), sections: sectionsSchema });
 
 export function message(day: EpisodeDay, news: string): string {
   if (!news.trim()) throw new Error('message: no news');
@@ -31,13 +29,10 @@ export function message(day: EpisodeDay, news: string): string {
   ].join('\n\n');
 }
 
-export function news(digest: unknown, day: EpisodeDay): string {
-  const parsed = digestSchema.safeParse(digest);
-  if (!parsed.success) throw new Error('news: malformed digest');
-  if (parsed.data.date !== day.day) throw new Error('news: digest is for another day');
-
+/** The sections as the model gets them. Items without a title, and sections without items, are left out. */
+export function format(input: z.infer<typeof sectionsSchema>): string {
   const sections = [];
-  for (const [name, items] of Object.entries(parsed.data.sections)) {
+  for (const [name, items] of Object.entries(input)) {
     const bullets = [];
     for (const { title, ticker, source, published, excerpt } of items) {
       if (!title) continue;
@@ -54,8 +49,16 @@ export function news(digest: unknown, day: EpisodeDay): string {
       sections.push([`## ${heading}`, ...bullets].join('\n'));
     }
   }
-  if (!sections.length) throw new Error('news: digest has no titled items');
   return sections.join('\n\n');
+}
+
+export function news(digest: unknown, day: EpisodeDay): string {
+  const parsed = digestSchema.safeParse(digest);
+  if (!parsed.success) throw new Error('news: malformed digest');
+  if (parsed.data.date !== day.day) throw new Error('news: digest is for another day');
+  const text = format(parsed.data.sections);
+  if (!text) throw new Error('news: digest has no titled items');
+  return text;
 }
 
 // Match model process narration at the start of a paragraph (ported from claude.py).
