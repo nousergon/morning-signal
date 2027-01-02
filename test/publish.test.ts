@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { XMLParser } from 'fast-xml-parser';
-import { publishTrial } from '../src/publish.ts';
+import { type Place, publish as publishAt } from '../src/publish.ts';
 import input from './answers/feed-input.json' with { type: 'json' };
 
 const settings = { ...input.settings, s3_bucket: 'harbour' };
@@ -50,7 +50,7 @@ function memory() {
         .filter(([key]) => key.startsWith(prefix))
         .map(([key, body]) => ({ key, size: Buffer.byteLength(body) }));
     },
-    channel() {
+    channel(rss = 'episodes/trial-feed.xml') {
       const parser = new XMLParser({ ignoreAttributes: false, isArray: (tag) => tag === 'item' });
       return parser.parse(String(objects.get(rss)), true).rss.channel;
     },
@@ -64,8 +64,9 @@ function publish(
   to: typeof settings,
   { date, edition, ...text }: Episode,
   mp3: Uint8Array,
+  place: Place = 'trial',
 ) {
-  return publishTrial(store, to, { date, edition }, async () => ({ ...text, mp3 }));
+  return publishAt(place, store, to, { date, edition }, async () => ({ ...text, mp3 }));
 }
 
 test('publishes only the trial audio, plain archive names and playable feed, in order', async () => {
@@ -148,19 +149,19 @@ test('an impossible day is refused before any paid work, and a day brings nothin
   const store = memory();
   const bad = { ...episode, date: '2028-02-31' };
   await assert.rejects(
-    publishTrial(store, settings, bad, async () => assert.fail()),
-    /Invalid trial day/,
+    publishAt('trial', store, settings, bad, async () => assert.fail()),
+    /Invalid day/,
   );
-  await publishTrial(store, settings, tomorrow, async () => ({ ...episode, mp3: sound }));
+  await publishAt('trial', store, settings, tomorrow, async () => ({ ...episode, mp3: sound }));
   assert.equal(store.channel().item[0].title, 'Morning Signal — 2028-03-06 AM');
 });
 
 test('a second run beside the first one is refused before it can pay for anything or write', async () => {
   const store = memory();
-  await publishTrial(store, settings, episode, async () => {
+  await publishAt('trial', store, settings, episode, async () => {
     const other = { ...settings, base_url: `${settings.base_url}/` };
     await assert.rejects(
-      publishTrial(store, other, tomorrow, async () => assert.fail()),
+      publishAt('trial', store, other, tomorrow, async () => assert.fail()),
       /another run is at work/,
     );
     return { ...episode, mp3: sound };
@@ -208,7 +209,7 @@ test('a published episode without its entry or recording stops the run instead o
       await publish(store, settings, episode, sound);
       for (const key of gone) store.objects.delete(key);
       await assert.rejects(
-        publishTrial(store, settings, next, async () => assert.fail()),
+        publishAt('trial', store, settings, next, async () => assert.fail()),
         message,
       );
       assert.deepEqual(store.writes, [audio, record, rss]);
@@ -294,7 +295,70 @@ test('an episode outside the feed limit cannot pass verification', async () => {
   const store = memory();
   await publish(store, settings, tomorrow, sound);
   const limited = { ...settings, feed_max_episodes: 1 };
-  await assert.rejects(publish(store, limited, episode, sound), /omits episode/);
+  await assert.rejects(publish(store, limited, episode, sound), /omits the episode/);
   await publish(store, settings, episode, sound);
-  await assert.rejects(publish(store, limited, episode, sound), /omits episode/);
+  await assert.rejects(publish(store, limited, episode, sound), /omits the episode/);
+});
+
+// The Python version's entries: of now, and the oldest.
+function show() {
+  const store = memory();
+  const recent = { date: '2028-03-04', edition: 'pm', generated_at: '2028-03-04T14:00:00.123456+00:00', title: null };
+  for (const entry of [
+    { ...recent, script: 'Old boats.', script_file: '/home/show/2028-03-04-pm.md', published_at: null },
+    { date: '2028-03-03', edition: 'am', generated_at: '', title: null, script: '' },
+    { date: '2028-03-02' },
+  ]) {
+    const name = 'edition' in entry ? `${entry.date}-${entry.edition}` : entry.date;
+    store.objects.set(`archive/${name}.json`, JSON.stringify({ ...entry, audio_file: `/home/show/${name}.mp3` }));
+    store.objects.set(`episodes/${name}.mp3`, sound);
+  }
+  return store;
+}
+
+test("the show's episode follows all those of the Python version, which stay as they are", async () => {
+  const store = show();
+  const before = new Map(store.objects);
+  const made = audio.replace('trial-', '');
+  assert.equal(await publish(store, settings, episode, sound, 'show'), true);
+  assert.deepEqual(store.writes, [made, 'archive/2028-03-05-am.json', 'feed.xml']);
+  const { title, item } = store.channel('feed.xml');
+  assert.equal(title, settings.podcast.title);
+  assert.deepEqual(
+    item.map(({ guid }: { guid: string }) => guid.replace(`${settings.base_url}/`, '')),
+    [made, 'episodes/2028-03-04-pm.mp3', 'episodes/2028-03-03-am.mp3', 'episodes/2028-03-02.mp3'],
+  );
+  for (const [key, body] of before) assert.equal(store.objects.get(key), body);
+  assert.equal(await publish(store, settings, episode, Uint8Array.of(4), 'show'), false);
+  assert.equal(store.writes.length, 3);
+});
+
+test('a Python episode that was lost or cut off since it went live stops the run before it pays', async () => {
+  for (const damage of [
+    (store: ReturnType<typeof memory>) => store.objects.delete('archive/2028-03-04-pm.json'),
+    (store: ReturnType<typeof memory>) => store.objects.set('episodes/2028-03-04-pm.mp3', sound.slice(1)),
+  ]) {
+    const store = show();
+    await publish(store, settings, episode, sound, 'show');
+    damage(store);
+    const next = { date: tomorrow.date, edition: 'am' } as const;
+    await assert.rejects(
+      publishAt('show', store, settings, next, async () => assert.fail()),
+      /lose a published episode/,
+    );
+    assert.equal(store.writes.length, 3);
+  }
+});
+
+test("the trial's archive takes no entry in the Python version's form", async () => {
+  const entry = { ...episode, script_file: '2028-03-05-am.md', audio_file: audio.replace('episodes/', '') };
+  for (const [name, more, message] of [
+    ['2028-03-05-am', {}, `Invalid episode in ${record}`],
+    ['2028-03-05', { edition: undefined, audio_bytes: 3 }, 'Unknown file in trial/'],
+  ] as const) {
+    const store = memory();
+    store.objects.set(audio, sound);
+    store.objects.set(`trial/${name}.json`, JSON.stringify({ ...entry, ...more }));
+    await assert.rejects(publish(store, settings, tomorrow, sound), { message });
+  }
 });

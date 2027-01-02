@@ -70,6 +70,7 @@ test('the real parts of a trial ask the right service, in its own region, for th
   assert.deepEqual(asked, [
     's3 eu-north-1 GET /show/episodes/trial-feed.xml',
     's3 eu-north-1 GET /show/',
+    's3 eu-north-1 GET /show/',
     's3 eu-north-1 GET /wire/digest',
     's3 eu-north-1 GET /show/schedule/model.json',
     'ssm us-east-1 POST /voice/key',
